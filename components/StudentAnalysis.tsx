@@ -25,6 +25,7 @@ import {
   type TestAnalysis,
 } from "@/lib/analysis-types";
 import { Btn, Card, Empty, Modal, Pill, SectionTitle, inputBase } from "./ui";
+import { MathText } from "./MathText";
 import { PdfRegionView, pickRegions } from "./PdfRegionView";
 import type { FileMeta, RegionRect } from "@/lib/analysis-types";
 
@@ -216,7 +217,7 @@ function ShareTooltip({ hover }: { hover: HoverShare }) {
           wordBreak: "break-word",
         }}
       >
-        {share.label || share.choice}
+        <MathText text={share.label || share.choice} />
       </div>
       <div
         style={{
@@ -351,7 +352,7 @@ function ChoiceBars({ q }: { q: QuestionAnalysis }) {
                   textOverflow: "ellipsis",
                 }}
               >
-                {label}
+                <MathText text={label} />
               </div>
               <div style={{ fontSize: 9.5, color: T.muted }}>{c.ratio}%</div>
             </div>
@@ -386,7 +387,7 @@ function Clamped({
         ...style,
       }}
     >
-      {text}
+      <MathText text={text} />
     </span>
   );
 }
@@ -534,12 +535,14 @@ function QuestionCards({ rows }: { rows: QuestionAnalysis[] }) {
           >
             <span style={{ color: T.sub }}>
               정답{" "}
-              <b style={{ color: T.ok }}>{displayAnswer(q.answer) || "—"}</b>
+              <b style={{ color: T.ok }}>
+                <MathText text={displayAnswer(q.answer) || "—"} />
+              </b>
             </span>
             <span style={{ color: T.sub }}>
               나의 답안{" "}
               <b style={{ color: q.myAnswered ? (q.myCorrect ? T.ink : T.bad) : T.muted }}>
-                {q.myExcluded ? "시험 제외" : q.myAnswered ? q.myAnswer : "무응답"}
+                {q.myExcluded ? "시험 제외" : q.myAnswered ? <MathText text={q.myAnswer} /> : "무응답"}
               </b>
             </span>
           </div>
@@ -732,7 +735,13 @@ export function TestDetail({
                       color: q.myAnswered ? (q.myCorrect ? T.ink : T.bad) : T.muted,
                     }}
                   >
-                    {q.myExcluded ? "시험 제외" : q.myAnswered ? q.myAnswer : "무응답"}
+                    {q.myExcluded ? (
+                      "시험 제외"
+                    ) : q.myAnswered ? (
+                      <MathText text={q.myAnswer} />
+                    ) : (
+                      "무응답"
+                    )}
                   </td>
                   <td style={{ ...td, textAlign: "center" }}>
                     <span

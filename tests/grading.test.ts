@@ -18,6 +18,7 @@ import {
   normalizeExcluded,
   normalizeQuestions,
   parsePointsDraft,
+  pointsGap,
   questionLabel,
   totalPoints,
   type TestQuestion,
@@ -149,11 +150,53 @@ test("새 테스트는 100점 만점으로 균등 배분된다 (10문항 = 각 1
   assert.equal(totalPoints(qs), FULL_SCORE);
 });
 
-test("문항 수가 100 으로 안 떨어져도 배점은 모두 같다", () => {
-  for (const n of [3, 7, 9, 11]) {
+test("100 으로 안 떨어지면 정수 배점, 남는 점수는 뒤 문항에 1점씩 (15문항 = 6×5, 7×10)", () => {
+  assert.deepEqual(
+    buildQuestions(15).map((q) => q.points),
+    [6, 6, 6, 6, 6, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7]
+  );
+  for (const n of [3, 7, 9, 11, 15, 30, 60]) {
     const points = buildQuestions(n).map((q) => q.points);
-    assert.equal(new Set(points).size, 1, `${n}문항 배점이 제각각`);
+    assert.ok(points.every(Number.isInteger), `${n}문항에 소수점 배점`);
+    assert.ok(Math.max(...points) - Math.min(...points) <= 1, `${n}문항 배점 차이가 1 넘음`);
+    assert.equal(totalPoints(buildQuestions(n)), FULL_SCORE, `${n}문항 합계`);
   }
+});
+
+test("부분문제 배점은 소수점 한 자리까지 (10점 → 3.3, 3.3, 3.4)", () => {
+  const qs = distributePoints([
+    q({ no: 1, part: 1 }),
+    q({ no: 1, part: 2 }),
+    q({ no: 1, part: 3 }),
+    ...Array.from({ length: 9 }, (_, i) => q({ no: i + 2 })),
+  ]);
+  const points = Object.fromEntries(qs.map((x) => [questionLabel(x), x.points]));
+  assert.deepEqual([points["1-(1)"], points["1-(2)"], points["1-(3)"]], [3.3, 3.3, 3.4]);
+  assert.equal(totalPoints(qs), FULL_SCORE);
+});
+
+test("기출(내신식) 배점: 소수점 한 자리, 뒤 문항일수록 높고 서답형이 더 높다", () => {
+  const qs = distributePoints(
+    [
+      ...Array.from({ length: 20 }, (_, i) => q({ no: i + 1, choices: 5 })),
+      ...Array.from({ length: 5 }, (_, i) => q({ no: i + 21, choices: 0 })),
+    ],
+    { style: "naesin" }
+  );
+  const points = qs.map((x) => x.points);
+  assert.equal(totalPoints(qs), FULL_SCORE);
+  assert.ok(points.every((p) => Math.round(p * 10) === p * 10), "소수점 두 자리 배점");
+  for (let i = 1; i < points.length; i++) assert.ok(points[i] >= points[i - 1], `${i + 1}번이 앞 문항보다 낮음`);
+  assert.ok(points[20] >= points[19], "서답형이 객관식보다 낮음");
+  assert.ok(points[0] < points[19], "객관식 배점이 모두 같음");
+  // 정수 배점이 기본
+  assert.ok(distributePoints(qs).every((x) => Number.isInteger(x.points)));
+});
+
+test("배점 합 - 100 (pointsGap)", () => {
+  assert.equal(pointsGap(buildQuestions(15)), 0);
+  assert.equal(pointsGap([q({ no: 1, points: 40 }), q({ no: 2, points: 57.5 })]), -2.5);
+  assert.equal(pointsGap([q({ no: 1, points: 60 }), q({ no: 2, points: 41 })]), 1);
 });
 
 test("배점이 안 떨어져도 다 맞으면 정확히 100점", () => {
@@ -166,10 +209,10 @@ test("배점이 안 떨어져도 다 맞으면 정확히 100점", () => {
     assert.equal(all.score, 100, `${n}문항 만점`);
     assert.equal(all.max, 100);
 
-    // 하나 틀리면 (n-1)/n 비율
+    // 하나 틀리면 그 문항 배점만큼 빠진다 (배점 합이 100 이므로)
     const { [questionLabel(qs[0])]: _drop, ...rest } = answers;
     const one = gradeAnswers(qs, rest);
-    assert.equal(one.score, Math.round(((n - 1) / n) * 10000) / 100, `${n}문항 부분점수`);
+    assert.equal(one.score, FULL_SCORE - qs[0].points, `${n}문항 부분점수`);
   }
 });
 
@@ -216,6 +259,43 @@ test("키보드 약어는 커서 앞의 글자만 기호로 바꾼다", () => {
   assert.deepEqual(applyMathShortcuts("sqrt"), { value: "√", caret: 1 });
   // 약어가 아니면 그대로
   assert.deepEqual(applyMathShortcuts("3"), { value: "3", caret: 1 });
+});
+
+/** 한 글자씩 친 것처럼 약어를 적용한다. */
+const typeIn = (s: string) => [...s].reduce((v, c) => applyMathShortcuts(v + c).value, "");
+
+test("지수: ^ 다음 글자는 위첨자, 이어 치는 숫자도 지수", () => {
+  assert.equal(typeIn("x^8"), "x⁸");
+  assert.equal(typeIn("x^10"), "x¹⁰");
+  assert.equal(typeIn("x^23"), "x²³");
+  assert.equal(typeIn("x^-1"), "x⁻¹");
+  assert.equal(typeIn("x^-n"), "x⁻ⁿ");
+  assert.equal(typeIn("e^x"), "eˣ");
+  assert.equal(typeIn("x^2+3x"), "x²+3x");
+  assert.equal(typeIn("x^2y^3"), "x²y³");
+  // 괄호를 닫으면 통째로 위첨자, 위첨자로 못 쓰는 글자가 있으면 그대로
+  assert.equal(typeIn("2^(n+1)"), "2ⁿ⁺¹");
+  assert.equal(typeIn("x^(1/2)"), "x^(1/2)");
+});
+
+test("분수는 입력할 때 3/4 그대로 둔다 (보여 줄 때만 분수 모양)", () => {
+  assert.equal(typeIn("3/4"), "3/4");
+  assert.equal(typeIn("-12/5"), "-12/5");
+  assert.equal(typeIn("0<=a<=3/4"), "0≤a≤3/4");
+  assert.equal(typeIn("(n+1)/2"), "(n+1)/2");
+});
+
+test("위첨자·분수 표기와 직접 친 표기는 같은 답", () => {
+  for (const raw of ["x^8", "x^10", "x^-1", "2^(n+1)", "x^(2n)", "3/4", "-12/5", "0<=a<=3/4"]) {
+    assert.ok(isAnswerCorrect(typeIn(raw), raw), raw);
+    assert.ok(isAnswerCorrect(raw, typeIn(raw)), raw);
+  }
+  assert.ok(isAnswerCorrect("x^(-1)", "x⁻¹"));
+  assert.ok(isAnswerCorrect("1/2", "½"));
+  assert.ok(isAnswerCorrect("3/4", "³⁄₄"));
+  assert.ok(isAnswerCorrect("x^2", "x²"));
+  assert.ok(!isAnswerCorrect("x^8", "x^6"));
+  assert.ok(!isAnswerCorrect("2^n+1", "2ⁿ⁺¹"));
 });
 
 test("문제 형태는 보기 수로 구분한다 (0 = 단답형)", () => {

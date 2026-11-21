@@ -75,28 +75,84 @@ export function buildQuestions(count: number): TestQuestion[] {
   );
 }
 
-/** total 을 n 등분한다. 모든 문항이 똑같은 배점을 갖도록 나머지를 나눠 주지 않는다.
- *  (100/9 처럼 안 떨어지면 소수점 둘째 자리까지만 표시하고, 점수는 비율로 계산한다) */
-function splitEvenly(total: number, n: number): number[] {
+/**
+ * total 을 n 개로 나눈다. 몫은 step 단위로 내림하고, 남는 만큼은 뒤 문항부터 step 씩
+ * 더 준다 (시험지는 뒤로 갈수록 어려우므로). 합은 항상 total 과 같다.
+ * 예) 100 을 15문항, step 1 → 6×5, 7×10 · 10 을 3개, step 0.1 → 3.3, 3.3, 3.4
+ */
+function splitInSteps(total: number, n: number, step: number): number[] {
   if (n <= 0) return [];
-  const per = Math.round((total / n) * 100) / 100;
-  return Array.from({ length: n }, () => per);
+  const units = Math.round(total / step);
+  const base = Math.floor(units / n);
+  const extra = units - base * n;
+  return Array.from(
+    { length: n },
+    (_, i) => Math.round((base + (i >= n - extra ? 1 : 0)) * step * 100) / 100
+  );
 }
 
 /**
  * 100점 만점 기준으로 배점을 자동 배분한다.
- * 주 문항 수로 100을 나누고, 부분문제가 있는 문항은 그 몫을 부분문제끼리 다시 나눈다.
- * 예) 1-(1), 1-(2), 2 … 10 (주 문항 10개) → 2~10번 각 10점, 1-(1)·1-(2) 각 5점.
+ * 주 문항은 정수 배점(남는 점수는 뒤 문항에 1점씩), 부분문제는 그 몫을 소수점 한 자리까지
+ * 나눠 갖는다. 소수점 배점은 최대한 만들지 않는다.
+ * 예) 15문항 → 1~5번 6점, 6~15번 7점. 10점 문항의 부분문제 3개 → 3.3, 3.3, 3.4.
  */
+/**
+ * integer: 정수 배점 (기본). naesin: 고등 내신 기출식 — 소수점 한 자리, 뒤 문항일수록 높고
+ * 서답형(단답형)은 객관식보다 높다.
+ */
+export type PointsStyle = "integer" | "naesin";
+
+/**
+ * 내신식 주 문항 몫. 객관식은 순서대로 가중치 1.0→1.6, 서답형은 1.6→2.2 로 두고
+ * 100점을 0.1점 단위로 나눈다 (남는 0.1점은 소수 부분이 큰 문항부터 → 순서가 뒤집히지 않는다).
+ * 예) 객관식 20 + 서답형 5 → 객관식 2.8~4.5점, 서답형 4.5~6.2점.
+ */
+function naesinShares(total: number, subjective: boolean[]): number[] {
+  const n = subjective.length;
+  const ramp = (i: number, count: number) => (count > 1 ? i / (count - 1) : 0);
+  const objCount = subjective.filter((s) => !s).length;
+  const subCount = n - objCount;
+  let oi = 0;
+  let si = 0;
+  const weights = subjective.map((s) =>
+    s ? 1.6 + 0.6 * ramp(si++, subCount) : 1 + 0.6 * ramp(oi++, objCount)
+  );
+  const sum = weights.reduce((a, w) => a + w, 0);
+  const units = Math.round(total * 10);
+  const raw = weights.map((w) => (units * w) / sum);
+  const floors = raw.map(Math.floor);
+  let left = units - floors.reduce((a, f) => a + f, 0);
+  const order = raw
+    .map((r, i) => ({ i, frac: r - floors[i] }))
+    .sort((a, b) => b.frac - a.frac || b.i - a.i);
+  for (const { i } of order) {
+    if (left <= 0) break;
+    floors[i] += 1;
+    left -= 1;
+  }
+  return floors.map((f) => f / 10);
+}
+
 export function distributePoints(
   questions: TestQuestion[],
-  total = FULL_SCORE
+  opts: { total?: number; style?: PointsStyle } = {}
 ): TestQuestion[] {
+  const total = opts.total ?? FULL_SCORE;
   const sorted = sortQuestions(questions);
   const nos = [...new Set(sorted.map((q) => q.no))];
   if (!nos.length) return sorted;
 
-  const mainShares = splitEvenly(total, nos.length);
+  // 서답형 = 채점 대상(부분문제가 있으면 부분문제)이 모두 단답형인 문항
+  const subjective = nos.map((no) => {
+    const group = sorted.filter((q) => q.no === no);
+    const graded = group.some((q) => q.part) ? group.filter((q) => q.part) : group;
+    return graded.every((q) => !isMultipleChoice(q));
+  });
+  const mainShares =
+    opts.style === "naesin"
+      ? naesinShares(total, subjective)
+      : splitInSteps(total, nos.length, 1);
   const out: TestQuestion[] = [];
 
   nos.forEach((no, i) => {
@@ -108,7 +164,7 @@ export function distributePoints(
       return;
     }
     // 부분문제가 있으면 주 문항 행은 채점 대상이 아니므로 0점으로 둔다.
-    const partShares = splitEvenly(share, parts.length);
+    const partShares = splitInSteps(share, parts.length, 0.1);
     let pi = 0;
     for (const q of group) {
       out.push(q.part ? { ...q, points: partShares[pi++] } : { ...q, points: 0 });
@@ -174,7 +230,61 @@ export function totalPoints(questions: TestQuestion[]): number {
   return Math.round(sum * 100) / 100;
 }
 
+/** 배점 합 - 100. 0 이면 합산 100점. (+ 는 초과, - 는 부족) */
+export function pointsGap(questions: TestQuestion[]): number {
+  return Math.round((totalPoints(questions) - FULL_SCORE) * 100) / 100;
+}
+
 const FULLWIDTH_OFFSET = 0xfee0;
+
+/* ---------- 위첨자(지수) · 분수 글자 ---------- */
+/** 지수로 쓸 수 있는 위첨자. (q 는 위첨자 글자가 없다) */
+const SUPERSCRIPT: Record<string, string> = {
+  "0": "⁰", "1": "¹", "2": "²", "3": "³", "4": "⁴",
+  "5": "⁵", "6": "⁶", "7": "⁷", "8": "⁸", "9": "⁹",
+  "+": "⁺", "-": "⁻",
+  a: "ᵃ", b: "ᵇ", c: "ᶜ", d: "ᵈ", e: "ᵉ", f: "ᶠ", g: "ᵍ", h: "ʰ", i: "ⁱ",
+  j: "ʲ", k: "ᵏ", l: "ˡ", m: "ᵐ", n: "ⁿ", o: "ᵒ", p: "ᵖ", r: "ʳ", s: "ˢ",
+  t: "ᵗ", u: "ᵘ", v: "ᵛ", w: "ʷ", x: "ˣ", y: "ʸ", z: "ᶻ",
+};
+const SUPERSCRIPT_DIGITS = "⁰¹²³⁴⁵⁶⁷⁸⁹";
+const SUBSCRIPT_DIGITS = "₀₁₂₃₄₅₆₇₈₉";
+/** 유니코드 분수 빗금 (³⁄₄). 이렇게 저장된 답도 3/4 와 같은 답으로 본다. */
+const FRACTION_SLASH = "⁄";
+const PLAIN_OF: Record<string, string> = {
+  ...Object.fromEntries(Object.entries(SUPERSCRIPT).map(([k, v]) => [v, k])),
+  ...Object.fromEntries([...SUBSCRIPT_DIGITS].map((c, i) => [c, String(i)])),
+  "⁽": "(", "⁾": ")", "⁼": "=",
+};
+const SUPERSCRIPT_CHARS = Object.values(SUPERSCRIPT).join("") + "⁽⁾⁼";
+const VULGAR_FRACTIONS: Record<string, string> = {
+  "½": "1/2", "⅓": "1/3", "⅔": "2/3", "¼": "1/4", "¾": "3/4",
+  "⅕": "1/5", "⅖": "2/5", "⅗": "3/5", "⅘": "4/5", "⅙": "1/6", "⅚": "5/6",
+  "⅐": "1/7", "⅛": "1/8", "⅜": "3/8", "⅝": "5/8", "⅞": "7/8", "⅑": "1/9", "⅒": "1/10",
+};
+const toPlain = (s: string) => [...s].map((c) => PLAIN_OF[c] ?? c).join("");
+const isDigit = (c: string | undefined) => !!c && c >= "0" && c <= "9";
+
+/**
+ * 위첨자·분수 글자를 보통 표기로 펼친다. x⁸ → x^8, 2ⁿ⁺¹ → 2^(n+1), ³⁄₄ → 3/4.
+ * 직접 친 x^8, 3/4 와 같은 답으로 보기 위해서다.
+ */
+function expandScripts(text: string): string {
+  const supRun = new RegExp(`[${SUPERSCRIPT_CHARS}]+`, "g");
+  return text
+    .replace(/[½⅓⅔¼¾⅕⅖⅗⅘⅙⅚⅐⅛⅜⅝⅞⅑⅒]/g, (c) => VULGAR_FRACTIONS[c])
+    .replace(
+      new RegExp(`([${SUPERSCRIPT_DIGITS}]*)${FRACTION_SLASH}([${SUBSCRIPT_DIGITS}]*)`, "g"),
+      (_, num: string, den: string) => `${toPlain(num)}/${toPlain(den)}`
+    )
+    .replace(new RegExp(`[${SUBSCRIPT_DIGITS}]`, "g"), toPlain)
+    .replace(supRun, (run) => {
+      const plain = toPlain(run);
+      // 한 글자·정수 지수는 그대로, 여러 글자면 괄호로 묶는다 (2ⁿ⁺¹ → 2^(n+1))
+      const simple = /^-?(\d+|[a-z])$/i.test(plain) || /^\(.*\)$/.test(plain);
+      return `^${simple ? plain : `(${plain})`}`;
+    });
+}
 
 /**
  * 수식 기호는 입력 방식이 여러 가지라(≤ / <=) 비교 전에 한 가지 모양으로 맞춘다.
@@ -191,13 +301,11 @@ const MATH_ALIASES: [RegExp, string][] = [
   [/[√]/g, "sqrt"],
   [/[π]/g, "pi"],
   [/[°]/g, "deg"],
-  [/[²]/g, "^2"],
-  [/[³]/g, "^3"],
   [/[⇔↔]/g, "<->"],
   [/[⇒→]/g, "->"],
 ];
 
-/** 답안 비교용 정규화: 공백 제거 · 소문자 · 전각→반각 · 수식 기호 통일. */
+/** 답안 비교용 정규화: 공백 제거 · 소문자 · 전각→반각 · 수식 기호·지수·분수 표기 통일. */
 export function normalizeAnswer(value: unknown): string {
   if (value == null) return "";
   let out = String(value)
@@ -205,6 +313,7 @@ export function normalizeAnswer(value: unknown): string {
       String.fromCharCode(c.charCodeAt(0) - FULLWIDTH_OFFSET)
     )
     .replace(/[①②③④⑤⑥⑦⑧⑨]/g, (c) => String("①②③④⑤⑥⑦⑧⑨".indexOf(c) + 1));
+  out = expandScripts(out);
   for (const [pattern, replacement] of MATH_ALIASES) {
     out = out.replace(pattern, replacement);
   }
@@ -212,7 +321,10 @@ export function normalizeAnswer(value: unknown): string {
     .replace(/\s+/g, "")
     .replace(/[､、]/g, ",")
     .replace(/[.,]+$/, "")
-    .toLowerCase();
+    .toLowerCase()
+    .replace(/\^{2,}/g, "^")
+    // x^(-1) · x^(10) 처럼 괄호가 필요 없는 지수는 괄호를 뗀다 (x⁻¹ 과 같은 답)
+    .replace(/\^\((-?(?:\d+|[a-z]))\)/g, "^$1");
 }
 
 /* ============================== 수식 입력 도우미 ============================== */
@@ -222,7 +334,13 @@ export const MATH_SYMBOLS: { group: string; items: string[] }[] = [
   { group: "집합·기타", items: ["⊂", "⊆", "∈", "∉", "∪", "∩", "∅", "π", "°", "→"] },
 ];
 
-/** 키보드로 빠르게 치는 약어 → 기호 (긴 것부터 검사) */
+/** 지수·분수 버튼. ^ 나 / 를 넣고, 이어 치는 글자가 위첨자·분모가 된다. */
+export const MATH_SCRIPT_KEYS: { label: string; insert: string; title: string }[] = [
+  { label: "xⁿ", insert: "^", title: "지수: 누른 뒤 숫자·문자를 치세요 (x → x⁸)" },
+  { label: "a/b", insert: "/", title: "분수: 3/4 처럼 / 로 쓰면 칸을 벗어날 때 분수 모양으로 보입니다" },
+];
+
+/** 키보드로 빠르게 치는 약어 → 기호 (긴 것부터 검사). 지수·분수는 applyMathShortcuts 가 따로 처리한다. */
 export const MATH_SHORTCUTS: [string, string][] = [
   ["<->", "⇔"],
   ["<=", "≤"],
@@ -231,8 +349,6 @@ export const MATH_SHORTCUTS: [string, string][] = [
   ["/=", "≠"],
   ["+-", "±"],
   ["->", "→"],
-  ["^2", "²"],
-  ["^3", "³"],
   ["sqrt", "√"],
   ["inf", "∞"],
   ["pi", "π"],
@@ -240,8 +356,47 @@ export const MATH_SHORTCUTS: [string, string][] = [
 ];
 
 /**
- * 입력 중인 문자열 끝의 약어를 기호로 바꾼다. (예: "0<=a" → "0≤a")
- * 커서 앞부분만 검사하므로 붙여넣기한 뒷글자는 건드리지 않는다.
+ * 커서 바로 앞에서 방금 친 글자를 보고 지수 모양으로 바꾼다.
+ *  - x^8 → x⁸, 이어 치는 숫자도 지수 (x^10 → x¹⁰, x^-1 → x⁻¹, x^-n → x⁻ⁿ)
+ *  - 2^(n+1) → 2ⁿ⁺¹ (괄호를 닫는 순간. 위첨자로 못 쓰는 글자가 있으면 그대로)
+ * 분수는 3/4 그대로 두고, 보여 줄 때 쌓인 분수로 그린다 (lib/math-format).
+ */
+function applyScriptShortcut(head: string): string | null {
+  const typed = head[head.length - 1];
+  const prev = head[head.length - 2];
+  const body = head.slice(0, -1);
+
+  // 2^(n+1) : 괄호를 닫으면 안쪽을 통째로 위첨자로
+  if (typed === ")") {
+    const m = head.match(/\^\(([^()]+)\)$/);
+    if (m && [...m[1]].every((c) => SUPERSCRIPT[c])) {
+      const sup = [...m[1]].map((c) => SUPERSCRIPT[c]).join("");
+      return head.slice(0, head.length - m[0].length) + sup;
+    }
+  }
+  // 지수 이어 쓰기: x¹ 다음 숫자 → x¹⁰, x⁻ 다음 숫자·문자 → x⁻¹, x⁻ⁿ
+  if (
+    SUPERSCRIPT[typed] &&
+    typed !== "+" &&
+    typed !== "-" &&
+    (SUPERSCRIPT_DIGITS.includes(prev ?? "_")
+      ? isDigit(typed)
+      : prev === SUPERSCRIPT["-"])
+  ) {
+    return body + SUPERSCRIPT[typed];
+  }
+  // 지수 시작: ^ 다음 한 글자 (숫자·문자·-)
+  if (prev === "^" && SUPERSCRIPT[typed] && typed !== "+") {
+    return body.slice(0, -1) + SUPERSCRIPT[typed];
+  }
+  return null;
+}
+
+/**
+ * 입력 중인 문자열에서 커서 바로 앞의 약어를 기호로 바꾼다.
+ * (예: "0<=a" → "0≤a", "x^8" → "x⁸")
+ * 커서 앞부분만 검사하므로 커서 뒤 글자는 건드리지 않는다.
+ * 한 글자씩 칠 때 부르는 함수라, 지우거나 붙여 넣을 때는 부르지 않는 게 맞다.
  */
 export function applyMathShortcuts(
   value: string,
@@ -249,10 +404,15 @@ export function applyMathShortcuts(
 ): { value: string; caret: number } {
   const pos = caret == null ? value.length : caret;
   const head = value.slice(0, pos);
+  const tail = value.slice(pos);
+  const script = head ? applyScriptShortcut(head) : null;
+  if (script != null && script !== head) {
+    return { value: script + tail, caret: script.length };
+  }
   for (const [from, to] of MATH_SHORTCUTS) {
     if (head.endsWith(from)) {
-      const next = head.slice(0, head.length - from.length) + to + value.slice(pos);
-      return { value: next, caret: pos - from.length + to.length };
+      const next = head.slice(0, head.length - from.length) + to;
+      return { value: next + tail, caret: next.length };
     }
   }
   return { value, caret: pos };

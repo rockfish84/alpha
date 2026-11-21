@@ -1,6 +1,7 @@
 // 주간 성적 카드 이미지 (문자에 붙일 JPG) — 브라우저에서 캔버스로 그린다.
 // 서버에 이미지 라이브러리·한글 폰트를 두지 않아도 되고, 학부모는 문자만 보면 된다.
 import { FONT, T } from "./constants";
+import { hasMath, parseMath, type MathNode } from "./math-format";
 
 export const CARD_WIDTH = 1500; // 솔라피 MMS 가로 한도(1500)를 꽉 채워 최대 해상도
 export const CARD_MAX_HEIGHT = 1440; // 솔라피 MMS 세로 한도(1440)
@@ -539,6 +540,90 @@ const cut = (ctx: CanvasRenderingContext2D, text: string, max: number) => {
   return t + "…";
 };
 
+/* 답의 분수·지수를 캔버스에 수식 모양으로 그린다 (3/4 → 쌓인 분수, x^8 → 지수) */
+const SUP_SCALE = 0.7;
+const FRAC_SCALE = 0.8;
+
+function measureMath(
+  ctx: CanvasRenderingContext2D,
+  nodes: MathNode[],
+  size: number,
+  font: (px: number) => string
+): number {
+  let w = 0;
+  for (const n of nodes) {
+    if (n.k === "text") {
+      ctx.font = font(size);
+      w += ctx.measureText(n.v).width;
+    } else if (n.k === "sup") {
+      w += measureMath(ctx, n.c, size * SUP_SCALE, font);
+    } else {
+      const s = size * FRAC_SCALE;
+      w += Math.max(measureMath(ctx, n.n, s, font), measureMath(ctx, n.d, s, font)) + size * 0.3;
+    }
+  }
+  return w;
+}
+
+function paintMath(
+  ctx: CanvasRenderingContext2D,
+  nodes: MathNode[],
+  x: number,
+  base: number,
+  size: number,
+  font: (px: number) => string
+) {
+  for (const n of nodes) {
+    if (n.k === "text") {
+      ctx.font = font(size);
+      ctx.fillText(n.v, x, base);
+      x += ctx.measureText(n.v).width;
+    } else if (n.k === "sup") {
+      paintMath(ctx, n.c, x, base - size * 0.38, size * SUP_SCALE, font);
+      x += measureMath(ctx, n.c, size * SUP_SCALE, font);
+    } else {
+      const s = size * FRAC_SCALE;
+      const nw = measureMath(ctx, n.n, s, font);
+      const dw = measureMath(ctx, n.d, s, font);
+      const w = Math.max(nw, dw) + size * 0.3;
+      const axis = base - size * 0.3; // 분수 막대 높이 (글자 가운데쯤)
+      paintMath(ctx, n.n, x + (w - nw) / 2, axis - s * 0.16, s, font);
+      paintMath(ctx, n.d, x + (w - dw) / 2, axis + s * 0.88, s, font);
+      ctx.fillRect(x + size * 0.08, axis - size * 0.03, w - size * 0.16, Math.max(1.5, size * 0.06));
+      x += w;
+    }
+  }
+}
+
+/**
+ * 답 한 칸 그리기. 분수·지수가 있으면 수식 모양으로, 칸보다 넓으면 줄여 보고
+ * 그래도 넘치면 한 줄 글자로 잘라 쓴다. (textAlign 은 center 로 맞춰 둔 상태여야 한다)
+ */
+function drawAnswer(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  cx: number,
+  base: number,
+  max: number,
+  size: number,
+  font: (px: number) => string
+) {
+  const nodes = parseMath(text);
+  if (hasMath(nodes)) {
+    for (const s of [size, size * 0.85, size * 0.72]) {
+      const w = measureMath(ctx, nodes, s, font);
+      if (w <= max) {
+        ctx.textAlign = "left";
+        paintMath(ctx, nodes, cx - w / 2, base, s, font);
+        ctx.textAlign = "center";
+        return;
+      }
+    }
+  }
+  ctx.font = font(size);
+  ctx.fillText(cut(ctx, text, max), cx, base);
+}
+
 export function drawTestDetailCard(d: DetailCardData, opts?: CardOutput): string {
   const pad = 32;
   const rows = d.questions.length;
@@ -752,6 +837,7 @@ export function drawTestDetailCard(d: DetailCardData, opts?: CardOutput): string
     ctx.fill();
 
     const fs = Math.max(22, Math.min(30, Math.round(rowH * 0.36)));
+    const boldFont = (px: number) => `bold ${px}px ${FONT}`;
 
     /** 칸 하나 그리기 (열 이름으로 무엇을 그릴지 정한다) */
     const drawCell = (
@@ -782,16 +868,18 @@ export function drawTestDetailCard(d: DetailCardData, opts?: CardOutput): string
           break;
         case "정답":
           ctx.fillStyle = T.ok;
-          ctx.font = `bold ${fs}px ${FONT}`;
-          ctx.fillText(cut(ctx, q.answer || "—", w - 16), x + w / 2, base);
+          drawAnswer(ctx, q.answer || "—", x + w / 2, base, w - 16, fs, boldFont);
           break;
         case "나의 답안":
           ctx.fillStyle = q.myAnswered ? (q.myCorrect ? T.ink : T.bad) : T.muted;
-          ctx.font = `bold ${fs}px ${FONT}`;
-          ctx.fillText(
-            cut(ctx, q.myAnswered ? q.myAnswer : "미제출", w - 16),
+          drawAnswer(
+            ctx,
+            q.myAnswered ? q.myAnswer : "미제출",
             x + w / 2,
-            base
+            base,
+            w - 16,
+            fs,
+            boldFont
           );
           break;
         case "정오":

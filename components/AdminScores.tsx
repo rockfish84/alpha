@@ -1,6 +1,13 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   Plus,
   Trash2,
@@ -23,6 +30,7 @@ import {
   ANSWER_ALT_SEPARATOR,
   DEFAULT_CHOICES,
   DEFAULT_QUESTION_COUNT,
+  MATH_SCRIPT_KEYS,
   MATH_SYMBOLS,
   applyMathShortcuts,
   DIFFICULTIES,
@@ -36,11 +44,13 @@ import {
   gradeAnswers,
   isMultipleChoice,
   parsePointsDraft,
+  pointsGap,
   questionLabel,
   sortQuestions,
   totalPoints,
   type AnswerMap,
   type Difficulty,
+  type PointsStyle,
   type TestQuestion,
 } from "@/lib/grading";
 import {
@@ -50,7 +60,9 @@ import {
   type FileMeta,
   type QuestionRegion,
 } from "@/lib/analysis-types";
+import { hasMath, parseMath } from "@/lib/math-format";
 import { Btn, Card, Empty, Modal, Pill, SectionTitle, inputBase, lbl } from "./ui";
+import { MathText } from "./MathText";
 import { RegionMarker } from "./RegionMarker";
 
 interface RosterRow {
@@ -219,8 +231,8 @@ function TypeOrderModal({
 }
 
 /* ============================== 수식 입력 ==============================
-   답에 ≤, √, ∞ 같은 기호를 쉽게 넣도록 팔레트와 키보드 약어를 제공한다.
-   (<= 를 치면 ≤ 로 바뀌고, 채점은 두 표기를 같은 답으로 본다) */
+   답에 ≤, √, ∞ 같은 기호와 지수(x⁸)·분수(³⁄₄)를 쉽게 넣도록 팔레트와 키보드 약어를 제공한다.
+   (<= 를 치면 ≤, x^8 을 치면 x⁸ 로 바뀌고, 채점은 두 표기를 같은 답으로 본다) */
 type ActiveAnswer = { el: HTMLInputElement; no: number; part: number };
 
 function MathPalette({
@@ -245,6 +257,21 @@ function MathPalette({
   };
   return (
     <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
+      <div style={{ display: "flex", gap: 4 }}>
+        {MATH_SCRIPT_KEYS.map((k) => (
+          <button
+            key={k.label}
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => onInsert(k.insert)}
+            disabled={disabled}
+            title={k.title}
+            style={{ ...key, fontSize: 13, color: T.primary, borderColor: T.primary }}
+          >
+            <MathText text={k.label} />
+          </button>
+        ))}
+      </div>
       {MATH_SYMBOLS.map((g) => (
         <div key={g.group} style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
           {g.items.map((sym) => (
@@ -267,54 +294,126 @@ function MathPalette({
   );
 }
 
-/** 답 입력칸 (약어 → 기호 자동 변환) */
-function AnswerInput({
-  value,
-  onChange,
-  onFocus,
-  onKeyDown,
-  placeholder,
-  style,
-  dataRow,
-  dataCol,
-}: {
+type MathInputProps = Omit<React.InputHTMLAttributes<HTMLInputElement>, "value" | "onChange"> & {
   value: string;
-  onChange: (v: string) => void;
-  onFocus: (el: HTMLInputElement) => void;
-  onKeyDown?: (e: React.KeyboardEvent<HTMLInputElement>) => void;
-  placeholder?: string;
-  style?: React.CSSProperties;
-  dataRow?: number;
-  dataCol?: number;
-}) {
+  onValueChange: (value: string) => void;
+};
+
+/**
+ * 답 입력칸 (약어 → 기호 자동 변환). 한 글자씩 칠 때만 바꾸고, 지우거나 붙여 넣을 때는
+ * 그대로 둔다. 바뀐 직후 Backspace 를 누르면 친 그대로(x^8)로 되돌린다.
+ * 칸을 벗어나 있을 때는 3/4 를 쌓인 분수로, x^8 을 지수로 그려 보여 준다.
+ */
+function MathInput({
+  value,
+  onValueChange,
+  onKeyDown,
+  onFocus,
+  onBlur,
+  readOnly,
+  style,
+  ...rest
+}: MathInputProps) {
   const ref = useRef<HTMLInputElement>(null);
   const caretRef = useRef<number | null>(null);
+  // 마지막 자동 변환 (raw: 변환 전 친 그대로)
+  const lastRef = useRef<{ raw: string; rawCaret: number; value: string; caret: number } | null>(
+    null
+  );
+  const [focused, setFocused] = useState(false);
+  const pretty = useMemo(() => !focused && hasMath(parseMath(value)), [focused, value]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (caretRef.current != null && ref.current) {
       ref.current.setSelectionRange(caretRef.current, caretRef.current);
       caretRef.current = null;
     }
   });
 
-  return (
+  const input = (
     <input
+      {...rest}
       ref={ref}
       value={value}
-      placeholder={placeholder}
-      style={style}
-      data-krow={dataRow}
-      data-kcol={dataCol}
-      onKeyDown={onKeyDown}
-      onFocus={(e) => onFocus(e.currentTarget)}
+      readOnly={readOnly}
+      // 수식 모양을 덮어 그릴 때는 밑의 글자를 숨긴다
+      style={pretty ? { ...style, color: "transparent" } : style}
+      onFocus={(e) => {
+        setFocused(true);
+        onFocus?.(e);
+      }}
+      onBlur={(e) => {
+        lastRef.current = null;
+        setFocused(false);
+        onBlur?.(e);
+      }}
+      onKeyDown={(e) => {
+        const last = lastRef.current;
+        const el = e.currentTarget;
+        if (
+          e.key === "Backspace" &&
+          last &&
+          !readOnly &&
+          el.value === last.value &&
+          el.selectionStart === last.caret &&
+          el.selectionEnd === last.caret
+        ) {
+          e.preventDefault();
+          lastRef.current = null;
+          caretRef.current = last.rawCaret;
+          onValueChange(last.raw);
+          return;
+        }
+        onKeyDown?.(e);
+      }}
       onChange={(e) => {
         const raw = e.target.value;
         const pos = e.target.selectionStart ?? raw.length;
-        const next = applyMathShortcuts(raw, pos);
-        if (next.value !== raw) caretRef.current = next.caret;
-        onChange(next.value);
+        const native = e.nativeEvent as InputEvent;
+        const typed = native.inputType
+          ? native.inputType === "insertText"
+          : raw.length === value.length + 1;
+        lastRef.current = null;
+        if (typed && !native.isComposing) {
+          const next = applyMathShortcuts(raw, pos);
+          if (next.value !== raw) {
+            lastRef.current = { raw, rawCaret: pos, value: next.value, caret: next.caret };
+            caretRef.current = next.caret;
+            onValueChange(next.value);
+            return;
+          }
+        }
+        onValueChange(raw);
       }}
     />
+  );
+
+  // 입력칸이 다시 만들어지면 포커스가 풀리므로 감싸는 틀은 늘 그대로 둔다
+  return (
+    <span style={{ position: "relative", display: "block" }}>
+      {input}
+      {pretty && (
+        <span
+          aria-hidden
+          style={{
+            position: "absolute",
+            inset: 0,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: style?.textAlign === "left" ? "flex-start" : "center",
+            padding: "0 9px",
+            fontSize: style?.fontSize,
+            fontWeight: style?.fontWeight,
+            color: style?.color ?? T.ink,
+            whiteSpace: "nowrap",
+            overflow: "hidden",
+            pointerEvents: "none",
+          }}
+        >
+          <MathText text={value} />
+        </span>
+      )}
+    </span>
   );
 }
 
@@ -372,6 +471,13 @@ function PointsInput({
       }}
     />
   );
+}
+
+/** 배점 합 안내 문구 (gap = 합 - 100) */
+function pointsGapText(gap: number): string {
+  const sum = Math.round((FULL_SCORE + gap) * 100) / 100;
+  if (gap === 0) return `배점 합 ${sum}점`;
+  return `배점 합 ${sum}점 · ${Math.abs(gap)}점 ${gap < 0 ? "부족" : "초과"}`;
 }
 
 /** 객관식 / 단답형 선택 토글. */
@@ -442,6 +548,10 @@ function AnswerKeyEditor({
   setPastExamSchool: (v: string) => void;
   onOpenTypeOrder: () => void;
 }) {
+  // 기출 회차는 내신식(소수점 한 자리), 그 외는 정수 배점
+  const pointsStyle: PointsStyle = pastExam ? "naesin" : "integer";
+  const distribute = (qs: TestQuestion[]) => distributePoints(qs, { style: pointsStyle });
+
   // 주 문항 번호 목록 (1..n)
   const mainNos = useMemo(
     () => [...new Set(questions.map((q) => q.no))].sort((a, b) => a - b),
@@ -478,7 +588,7 @@ function AnswerKeyEditor({
     const existing = new Set(kept.map((q) => q.no));
     const added: TestQuestion[] = [];
     for (let i = 1; i <= n; i++) if (!existing.has(i)) added.push(blankQuestion(i));
-    setQuestions(distributePoints([...kept, ...added]));
+    setQuestions(distribute([...kept, ...added]));
   };
 
   /** 문항 추가. 번호를 적으면 그 번호로, 비워 두면 마지막 번호 다음으로. */
@@ -493,7 +603,7 @@ function AnswerKeyEditor({
       alert(`${no}번 문항은 이미 있습니다.`);
       return;
     }
-    setQuestions(distributePoints([...questions, blankQuestion(no)]));
+    setQuestions(distribute([...questions, blankQuestion(no)]));
     setAddDraft("");
   };
 
@@ -507,7 +617,7 @@ function AnswerKeyEditor({
   /** 그 문번 전체 삭제 (부분문제까지). 남은 문항으로 배점을 다시 나눈다. */
   const removeQuestion = (no: number) => {
     if (mainNos.length <= 1) return;
-    setQuestions(distributePoints(questions.filter((q) => q.no !== no)));
+    setQuestions(distribute(questions.filter((q) => q.no !== no)));
   };
 
   const patch = (no: number, part: number, p: Partial<TestQuestion>) =>
@@ -522,7 +632,7 @@ function AnswerKeyEditor({
       const base = questions.find((q) => q.no === no && !q.part);
       const seed = base ?? blankQuestion(no);
       setQuestions(
-        distributePoints([
+        distribute([
           ...questions.filter((q) => q.no !== no),
           { ...seed, part: 1 },
           { ...seed, part: 2, answer: "" },
@@ -534,7 +644,7 @@ function AnswerKeyEditor({
     if (nextPart > MAX_PARTS_PER_QUESTION) return;
     const seed = parts[0];
     setQuestions(
-      distributePoints([...questions, { ...seed, part: nextPart, answer: "" }])
+      distribute([...questions, { ...seed, part: nextPart, answer: "" }])
     );
   };
 
@@ -544,7 +654,7 @@ function AnswerKeyEditor({
     const parts = rest.filter((q) => q.no === no && q.part);
     if (parts.length === 1) {
       setQuestions(
-        distributePoints(
+        distribute(
           rest.map((q) =>
             q.no === no && q.part === parts[0].part ? { ...q, part: 0 } : q
           )
@@ -552,10 +662,10 @@ function AnswerKeyEditor({
       );
       return;
     }
-    setQuestions(distributePoints(rest));
+    setQuestions(distribute(rest));
   };
 
-  const redistribute = () => setQuestions(distributePoints(questions));
+  const redistribute = () => setQuestions(distribute(questions));
   const setAllChoices = (choices: number) =>
     setQuestions(questions.map((q) => ({ ...q, choices })));
 
@@ -569,12 +679,15 @@ function AnswerKeyEditor({
     const { el, no, part } = active;
     const start = el.selectionStart ?? el.value.length;
     const end = el.selectionEnd ?? start;
-    const next = el.value.slice(0, start) + symbol + el.value.slice(end);
+    // 분수 버튼(/)은 키보드로 친 것과 똑같이 분자를 위첨자로 바꾼다
+    const { value: next, caret } = applyMathShortcuts(
+      el.value.slice(0, start) + symbol + el.value.slice(end),
+      start + symbol.length
+    );
     patch(no, part, { answer: next });
     requestAnimationFrame(() => {
       el.focus();
-      const pos = start + symbol.length;
-      el.setSelectionRange(pos, pos);
+      el.setSelectionRange(caret, caret);
     });
   };
 
@@ -642,8 +755,27 @@ function AnswerKeyEditor({
       else if (row > 0) focusKeyCell(row - 1, KEY_LAST_COL);
     }
   };
-  // 배점 합이 100.03 처럼 딱 떨어지지 않아도 만점은 항상 100점 (점수는 비율로 계산)
+  // 배점 합이 100 이 아니어도 만점은 항상 100점 (점수는 비율로 계산) — 그래도 합은 100 으로 맞춘다
   const hasPoints = totalPoints(questions) > 0;
+  const gap = pointsGap(questions);
+
+  const checkTotal = () => {
+    if (!hasPoints) {
+      alert("배점을 먼저 입력해 주세요.");
+      return;
+    }
+    if (gap === 0) {
+      alert(`${pointsGapText(gap)} — 합산 100점이 맞습니다.`);
+      return;
+    }
+    if (
+      confirm(
+        `${pointsGapText(gap)}입니다.\n\n${pastExam ? "내신식" : "균등"} 배분으로 다시 맞출까요?\n(직접 바꾼 배점은 사라집니다. 직접 고치려면 취소하세요)`
+      )
+    ) {
+      redistribute();
+    }
+  };
   const hasParts = (no: number) => questions.some((q) => q.no === no && q.part);
   const partsPoints = (no: number) =>
     Math.round(
@@ -667,8 +799,8 @@ function AnswerKeyEditor({
         <span style={{ fontSize: 15.5, fontWeight: 800, color: T.ink }}>
           그날의 테스트 답안 (정답)
         </span>
-        <Pill tone={hasPoints ? "primary" : "warn"}>
-          {hasPoints ? `만점 ${FULL_SCORE}점` : "배점을 입력해주세요"}
+        <Pill tone={!hasPoints || gap !== 0 ? "warn" : "ok"}>
+          {!hasPoints ? "배점을 입력해주세요" : `${pointsGapText(gap)}${gap === 0 ? " ✓" : ""}`}
         </Pill>
         {dirty && <Pill tone="warn">저장 안 됨</Pill>}
         <div style={{ flex: 1 }} />
@@ -679,8 +811,20 @@ function AnswerKeyEditor({
         <Btn
           variant="outline"
           size="sm"
-          onClick={() => setPastExam(!pastExam)}
-          title="이 테스트가 특정 학교 기출이면 켜세요. 유형별 강약점 집계에서 빠지고, 오답 노트에서는 유형 그대로 분류됩니다."
+          onClick={() => {
+            const next = !pastExam;
+            setPastExam(next);
+            if (
+              confirm(
+                next
+                  ? "배점도 내신 기출식으로 다시 배분할까요?\n(소수점 한 자리, 뒤 문항일수록 높고 서답형은 객관식보다 높게)"
+                  : "배점을 정수로 다시 배분할까요?"
+              )
+            ) {
+              setQuestions(distributePoints(questions, { style: next ? "naesin" : "integer" }));
+            }
+          }}
+          title="이 테스트가 특정 학교 기출이면 켜세요. 유형별 강약점 집계에서 빠지고, 오답 노트에서는 유형 그대로 분류됩니다. 배점은 내신식(소수점 한 자리)으로 배분됩니다."
           style={pastExam ? { borderColor: T.accent, color: T.accent } : undefined}
         >
           <School size={14} />
@@ -758,7 +902,17 @@ function AnswerKeyEditor({
           <div style={lbl}>배점 · 문제 형태 일괄</div>
           <div style={{ display: "flex", gap: 6, flexWrap: "nowrap" }}>
             <Btn variant="outline" size="sm" onClick={redistribute}>
-              100점 균등 배분
+              {pastExam ? "100점 내신식 배분" : "100점 균등 배분"}
+            </Btn>
+            <Btn
+              variant="outline"
+              size="sm"
+              onClick={checkTotal}
+              title="배점을 모두 더해 100점인지 확인합니다"
+              style={hasPoints && gap !== 0 ? { borderColor: T.warn, color: T.warn } : undefined}
+            >
+              <CheckCircle2 size={14} />
+              합산 100 확인
             </Btn>
             <Btn
               variant="outline"
@@ -781,9 +935,11 @@ function AnswerKeyEditor({
           </div>
         </div>
         <div style={{ fontSize: 12.5, color: T.sub, lineHeight: 1.6, flex: 1, minWidth: 240 }}>
-          배점은 <b>모든 문항이 같게</b> 자동 배분되고, 점수는 항상 <b>100점 만점</b>으로
-          계산됩니다 (9문항이면 각 11.11점이어도 다 맞으면 100점). 부분문제가 있으면 그 문항
-          몫을 다시 나눠 가집니다.
+          배점은 <b>정수</b>로 자동 배분되고 남는 점수는 <b>뒤 문항부터 1점씩</b> 더 갑니다
+          (15문항 → 1~5번 6점, 6~15번 7점). 부분문제는 그 문항 몫을 <b>소수점 한 자리</b>까지
+          나눠 가집니다 (10점 → 3.3 · 3.3 · 3.4). <b>기출 회차</b>는 내신처럼 소수점 한 자리로,
+          뒤 문항일수록 높고 서답형(단답형)은 객관식보다 높게 배분됩니다. 배점을 직접 고쳤다면{" "}
+          <b>합산 100 확인</b>으로 합계를 확인하세요.
           <br />
           정답은 <b>문자·문자열</b>도 됩니다. 복수 정답은 <b>|</b> 로 구분하세요 (예: <b>3|③</b>).
           <br />
@@ -818,10 +974,15 @@ function AnswerKeyEditor({
           )}
         </span>
         <MathPalette onInsert={insertSymbol} disabled={!activeLabel} />
-        <div style={{ flex: 1 }} />
-        <span style={{ fontSize: 11.5, color: T.muted, whiteSpace: "nowrap" }}>
-          키보드로 입력: {"<= ≤ · >= ≥ · != ≠ · +- ± · ^2 ² · sqrt √ · inf ∞ · pi π"}
-        </span>
+        <div style={{ flexBasis: "100%", fontSize: 11.5, color: T.muted, lineHeight: 1.7 }}>
+          <b style={{ color: T.sub }}>키보드로 입력</b> · 지수{" "}
+          <b style={{ color: T.ink }}>x^8 → x⁸</b> · x^10 → x¹⁰ · x^-1 → x⁻¹ · 2^(n+1) → 2ⁿ⁺¹ ·
+          분수는 <b style={{ color: T.ink }}>3/4</b>, (n+1)/2, 1/x 처럼 쓰면 칸을 벗어날 때 분수
+          모양으로 보입니다 · {"<= ≤ · >= ≥ · != ≠ · +- ± · sqrt √ · inf ∞ · pi π"}
+          <br />
+          지수로 바뀐 직후 <b style={{ color: T.ink }}>Backspace</b> 를 누르면 친 그대로(x^8)
+          되돌아갑니다. 어느 표기로 써도 채점은 같은 답으로 봅니다.
+        </div>
       </div>
 
       {isSparse && (
@@ -917,18 +1078,18 @@ function AnswerKeyEditor({
                     {label}
                   </td>
                   <td style={{ padding: "6px 8px", minWidth: 190 }}>
-                    <AnswerInput
+                    <MathInput
                       style={{ ...cellBase, fontWeight: 700, textAlign: "left" }}
                       value={q.answer}
                       placeholder="정답"
-                      dataRow={rowIndex}
-                      dataCol={0}
+                      data-krow={rowIndex}
+                      data-kcol={0}
                       onKeyDown={(e) => onKeyNav(e, rowIndex, 0)}
-                      onFocus={(el) => {
-                        activeAnswer.current = { el, no: q.no, part: q.part };
+                      onFocus={(e) => {
+                        activeAnswer.current = { el: e.currentTarget, no: q.no, part: q.part };
                         setActiveLabel(label);
                       }}
-                      onChange={(v) => patch(q.no, q.part, { answer: v })}
+                      onValueChange={(v) => patch(q.no, q.part, { answer: v })}
                     />
                   </td>
                   <td style={{ padding: "6px 8px", width: 80 }}>
@@ -1440,7 +1601,7 @@ function AnswerGrid({
                       lineHeight: 1.35,
                     }}
                   >
-                    {q.answer || "-"}
+                    {q.answer ? <MathText text={q.answer} /> : "-"}
                   </div>
                 </th>
               );
@@ -1485,21 +1646,14 @@ function AnswerGrid({
                   const correct = graded.results.find((r) => r.label === label)?.correct;
                   return (
                     <td key={label} style={{ padding: 3 }}>
-                      <input
+                      <MathInput
                         data-row={row}
                         data-col={col}
                         value={off ? "/" : value}
                         readOnly={off}
                         onFocus={(e) => e.currentTarget.select()}
                         onKeyDown={(e) => onKeyDown(e, row, col)}
-                        onChange={(e) => {
-                          const pos = e.target.selectionStart ?? e.target.value.length;
-                          const converted = applyMathShortcuts(e.target.value, pos);
-                          const v = converted.value;
-                          if (v !== e.target.value) {
-                            e.target.value = v;
-                            e.target.setSelectionRange(converted.caret, converted.caret);
-                          }
+                        onValueChange={(v) => {
                           setAnswer(stu.studentId, label, v);
                           // 객관식 한 자리 답은 입력 즉시 다음 문항으로 이동
                           if (
@@ -1706,6 +1860,17 @@ export function AdminScores({
   }, [load]);
 
   const saveKey = async () => {
+    const gap = pointsGap(questions);
+    if (
+      totalPoints(questions) > 0 &&
+      gap !== 0 &&
+      !confirm(
+        `${pointsGapText(gap)}입니다. 합산이 100점이 아닙니다.\n` +
+          "(점수는 비율로 환산돼 100점 만점으로 계산됩니다)\n\n그래도 저장할까요?"
+      )
+    ) {
+      return;
+    }
     setSaving(true);
     try {
       const d = await api.put("/api/admin/testpaper", {
@@ -2076,7 +2241,9 @@ export function AdminScores({
               <>
                 <div style={{ fontSize: 12.5, color: T.sub, marginBottom: 10, lineHeight: 1.6 }}>
                   <b>Enter</b> 다음 학생 · <b>← →</b> 문항 이동 · <b>↑ ↓</b> 학생 이동 ·
-                  <b> Ctrl+Enter</b> 정답 채우기 · <b>Ctrl+\</b> 안 푸는 문항 표시/해제
+                  <b> Ctrl+Enter</b> 정답 채우기 · <b>Ctrl+\</b> 안 푸는 문항 표시/해제 ·
+                  지수 <b>x^8 → x⁸</b> (바로 Backspace 로 되돌리기) · 분수 <b>3/4</b> 는 칸을
+                  벗어나면 분수 모양
                   <div style={{ marginTop: 2 }}>
                     입력하면 자동 저장되고 점수가 바로 채점됩니다. 미응시 학생은 비워 두고,
                     <b> 그 학생만 안 푸는 문항</b>은 Ctrl+\ 로 표시하면 만점에서 빠져
