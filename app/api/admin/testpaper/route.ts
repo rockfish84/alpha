@@ -92,6 +92,8 @@ export async function GET(req: Request) {
         pct: Object.keys(answers).length ? graded.pct : null,
         manualScore: (doc?.testScore ?? null) as number | null,
         auto: !!doc?.testAuto,
+        rankExcluded: !!doc?.rankExcluded,
+        rankExcludedReason: (doc?.rankExcludedReason ?? "") as string,
       };
     })
     .filter(Boolean)

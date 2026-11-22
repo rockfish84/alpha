@@ -76,6 +76,7 @@ import {
   type CardData,
   type CardRound,
 } from "@/lib/score-card";
+import { classStats, rankAmong, type RankEntry } from "@/lib/rank";
 
 /* ============================== VIEW STATE 저장 ==============================
    선택한 탭·날짜·과목을 브라우저에 저장 → 새로고침해도 보던 화면 유지. */
@@ -422,7 +423,12 @@ function buildSmsText(
   r: ClinicSession | undefined,
   max: number
 ) {
-  const test = r?.testScore != null ? `${r.testScore}/${r?.testMaxOverride ?? max}` : "미응시";
+  const why =
+    r?.testScore != null && r.rankExcluded && r.rankExcludedReason.trim()
+      ? ` (${r.rankExcludedReason.trim()})`
+      : "";
+  const test =
+    r?.testScore != null ? `${r.testScore}/${r?.testMaxOverride ?? max}${why}` : "미응시";
   return `[더브코 알파 클리닉]\n${name} 학생 · ${md(dateIso)}\n· 과제(프린트): ${hwLabel(r?.hwDone)}\n· 과제(부교재): ${hwLabel(r?.hwSsen)}\n· 테스트: ${test}`;
 }
 
@@ -3698,6 +3704,9 @@ type WeekBlock = {
   additionalMessage: string;
   hasTest: boolean;
   testPct: number;
+  /** 이 회차 순위 제외 (점수·통계는 그대로, 등수 대신 사유) */
+  rankExcluded: boolean;
+  rankExcludedReason: string;
   hwDone: number | null;
   hwSsen: number | null;
 };
@@ -3727,6 +3736,8 @@ function buildStudentBlocks(
         additionalMessage: additionalMessages[`${dateIso}|${subject}`] ?? "",
         hasTest, // 조건3: 테스트만 있으면 테스트만
         testPct: hasTest ? Math.round((Number(r.testScore) / maxv) * 100) : 0,
+        rankExcluded: !!r.rankExcluded,
+        rankExcludedReason: r.rankExcluded ? (r.rankExcludedReason ?? "").trim() : "",
         hwDone: r.hwDone, // 조건4: 과제만 있으면 과제만 (null 은 줄 생략)
         hwSsen: r.hwSsen,
       });
@@ -3735,15 +3746,27 @@ function buildStudentBlocks(
   return blocks;
 }
 
+/** 그 회차(날짜·반)의 반 전체 점수 (100점 환산) + 순위 제외 표시 */
+function roundEntries(
+  sessions: ClinicSession[],
+  dateIso: string,
+  subject: string
+): RankEntry[] {
+  return sessions
+    .filter((s) => s.date === dateIso && s.subject === subject && s.testScore != null)
+    .map((s) => ({
+      pct: Math.round((Number(s.testScore) / (s.max ?? 100)) * 100),
+      excluded: !!s.rankExcluded,
+    }));
+}
+
 /** 그 회차(날짜·반)의 반 전체 점수 (100점 환산) */
 function roundScores(
   sessions: ClinicSession[],
   dateIso: string,
   subject: string
 ): number[] {
-  return sessions
-    .filter((s) => s.date === dateIso && s.subject === subject && s.testScore != null)
-    .map((s) => Math.round((Number(s.testScore) / (s.max ?? 100)) * 100));
+  return roundEntries(sessions, dateIso, subject).map((e) => e.pct);
 }
 
 /** 문자에 붙일 성적 카드 데이터 (반 평균·최고·등수·추이 포함) */
@@ -3753,19 +3776,21 @@ function buildCardData(
   sessions: ClinicSession[]
 ): CardData {
   const rounds: CardRound[] = blocks.map((b) => {
-    const all = roundScores(sessions, b.dateIso, b.subject);
+    const entries = roundEntries(sessions, b.dateIso, b.subject);
     const mine = b.hasTest ? b.testPct : null;
-    const rank = mine == null ? null : all.filter((v) => v > mine).length + 1;
+    // 순위 제외 학생은 등수가 없고, 다른 학생의 등수·인원과 반 평균·최고점에도 안 센다
+    const ranking = rankAmong({ pct: mine, excluded: b.rankExcluded }, entries);
+    const stats = classStats(entries);
     return {
       date: b.dateIso,
       subject: b.subject,
       score: mine,
-      average: all.length
-        ? Math.round(all.reduce((a, v) => a + v, 0) / all.length)
-        : null,
-      best: all.length ? Math.max(...all) : null,
-      rank,
-      participants: all.length || null,
+      average: stats.avg,
+      best: stats.best,
+      rank: ranking.rank,
+      participants: ranking.total || null,
+      rankExcluded: b.rankExcluded,
+      rankExcludedReason: b.rankExcludedReason,
       hwDone: b.hwDone,
       hwSsen: b.hwSsen,
     };
@@ -3779,16 +3804,12 @@ function buildCardData(
     )
     .sort((a, b) => a.date.localeCompare(b.date))
     .slice(-6)
-    .map((s) => {
-      const all = roundScores(sessions, s.date, subject);
-      return {
-        date: s.date,
-        score: Math.round((Number(s.testScore) / (s.max ?? 100)) * 100),
-        average: all.length
-          ? Math.round(all.reduce((a, v) => a + v, 0) / all.length)
-          : null,
-      };
-    });
+    .map((s) => ({
+      date: s.date,
+      score: Math.round((Number(s.testScore) / (s.max ?? 100)) * 100),
+      // 반 평균은 순위 제외 학생을 빼고 계산
+      average: classStats(roundEntries(sessions, s.date, subject)).avg,
+    }));
 
   return {
     studentName: student.name,
@@ -3887,6 +3908,9 @@ function buildImageMessages(
           myScore: t.myScore,
           myPct: t.myPct,
           myRank: t.myRank,
+          rankParticipants: t.rankParticipants,
+          rankExcluded: t.myRankExcluded,
+          rankExcludedReason: t.myRankExcludedReason,
           avg: t.avg,
           best: t.best,
           distribution: t.distribution ?? [],
@@ -3942,7 +3966,11 @@ function buildWeeklyText(blocks: WeekBlock[]): string {
   const body = blocks
     .map((b) => {
       const lines = [`${md(b.dateIso)} ${b.subject}`];
-      if (b.hasTest) lines.push(`퀴즈 점수 : ${b.testPct}점`);
+      // 순위 제외 학생은 점수 옆에 사유를 붙인다 (예: 40점 (일찍 가서 테스트를 적게 봄))
+      if (b.hasTest) {
+        const why = b.rankExcluded && b.rankExcludedReason ? ` (${b.rankExcludedReason})` : "";
+        lines.push(`퀴즈 점수 : ${b.testPct}점${why}`);
+      }
       if (b.hwDone != null) lines.push(`과제 (프린트) 진행률 : ${hwPct(b.hwDone)}%`);
       if (b.hwSsen != null) lines.push(`과제 (부교재) 진행률 : ${hwPct(b.hwSsen)}%`);
       return lines.join("\n");
@@ -5654,6 +5682,8 @@ export function AdminPortal({ onLogout }: { onLogout: () => void }) {
           testDetail: "",
           testAuto: false,
           testScale100: true,
+          rankExcluded: false,
+          rankExcludedReason: "",
           solved: "",
           adminNote: "",
           max: null,

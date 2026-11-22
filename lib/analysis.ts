@@ -24,6 +24,7 @@ import {
   type MarkSymbol,
   type TestQuestion,
 } from "./grading";
+import { classStats, rankAmong } from "./rank";
 import { serializeTestPaper, toAnswerMap, toExcludedList } from "./testpaper";
 import { normalizeRegions } from "./regions";
 
@@ -46,15 +47,13 @@ type SessionLike = {
   testMaxOverride?: number | null;
   testAnswers?: unknown;
   testExcluded?: unknown;
+  rankExcluded?: boolean;
+  rankExcludedReason?: string;
 };
 
 function pctOf(score: number, max: number): number {
   if (!max) return 0;
   return Math.round((score / max) * 100);
-}
-
-function rankOf(myPct: number, allPcts: number[]): number {
-  return allPcts.filter((p) => p > myPct).length + 1;
 }
 
 /**
@@ -142,9 +141,17 @@ export async function buildTestAnalyses(
       (s) => String(s.row.student) === String(studentId)
     );
     const myPct = mineScored ? mineScored.pct : null;
+    const myRankExcluded = !!mineScored?.row.rankExcluded;
+    // 순위 제외 학생은 자기 등수도 없고 다른 학생의 등수·인원, 반 평균·최고점에도 안 센다.
+    // (점수 분포·문항별 정답률에는 그대로 들어간다)
+    const entries = scored.map((s) => ({ pct: s.pct, excluded: !!s.row.rankExcluded }));
+    const ranking = rankAmong({ pct: myPct, excluded: myRankExcluded }, entries);
+    const stats = classStats(entries);
 
-    // 상위 30% 그룹 (총점 기준)
-    const sorted = [...scored].sort((a, b) => b.pct - a.pct);
+    // 상위 30% 그룹 (총점 기준). 등수 순서로 뽑는 그룹이라 순위 제외 학생은 넣지 않는다.
+    const sorted = scored
+      .filter((s) => !s.row.rankExcluded)
+      .sort((a, b) => b.pct - a.pct);
     const topCount = Math.max(
       MIN_TOP_GROUP,
       Math.round(sorted.length * TOP_GROUP_RATIO)
@@ -321,13 +328,18 @@ export async function buildTestAnalyses(
       pastExam: !!config?.pastExam,
       pastExamSchool: (config?.pastExamSchool ?? "") as string,
       participants: scored.length,
-      avg: Math.round(pcts.reduce((a, p) => a + p, 0) / pcts.length),
-      best: Math.max(...pcts),
-      worst: Math.min(...pcts),
+      avg: stats.avg,
+      best: stats.best,
+      worst: stats.worst,
       distribution: buildDistribution(pcts),
       myScore: mineScored ? mineScored.score : null,
       myPct,
-      myRank: myPct == null ? null : rankOf(myPct, pcts),
+      myRank: ranking.rank,
+      rankParticipants: ranking.total,
+      myRankExcluded,
+      myRankExcludedReason: myRankExcluded
+        ? String(mineScored?.row.rankExcludedReason ?? "")
+        : "",
       myAttendance:
         mine && (mine.submitted || mine.attnAdmin) ? String(mine.attendance ?? "") : "",
       myHwDone: mine?.hwDone ?? null,

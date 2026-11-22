@@ -73,6 +73,8 @@ export function serializeSession(
     testDetail: (doc.testDetail ?? "") as string,
     testAuto: !!doc.testAuto,
     testScale100: !!doc.testScale100,
+    rankExcluded: !!doc.rankExcluded,
+    rankExcludedReason: (doc.rankExcludedReason ?? "") as string,
     solved: (doc.solved ?? "") as string,
     adminNote: (doc.adminNote ?? "") as string,
     // 유효 만점: 학생별 override > 반 설정 > 기본 100 (테스트는 100점 만점)

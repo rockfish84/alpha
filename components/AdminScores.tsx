@@ -61,7 +61,8 @@ import {
   type QuestionRegion,
 } from "@/lib/analysis-types";
 import { hasMath, parseMath } from "@/lib/math-format";
-import { Btn, Card, Empty, Modal, Pill, SectionTitle, inputBase, lbl } from "./ui";
+import { Btn, Card, Empty, LazyInput, Modal, Pill, SectionTitle, inputBase, lbl } from "./ui";
+import { RANK_NOTE_MAX_LENGTH, classStats, type RankEntry } from "@/lib/rank";
 import { MathText } from "./MathText";
 import { RegionMarker } from "./RegionMarker";
 
@@ -78,7 +79,13 @@ interface RosterRow {
   pct: number | null;
   manualScore: number | null;
   auto: boolean;
+  rankExcluded?: boolean;
+  rankExcludedReason?: string;
 }
+
+/** 이 회차 등수에서만 빼는 학생 (점수·반 통계·성적 문자는 그대로) + 등수 자리에 쓸 사유 */
+type RankEx = { on: boolean; reason: string };
+const NO_RANK_EX: RankEx = { on: false, reason: "" };
 
 interface PaperData {
   subject: string;
@@ -1456,6 +1463,8 @@ function AnswerGrid({
   excluded,
   setAnswer,
   toggleExcluded,
+  rankEx,
+  setRankEx,
   autoAdvance,
 }: {
   questions: TestQuestion[];
@@ -1464,6 +1473,8 @@ function AnswerGrid({
   excluded: Record<string, string[]>;
   setAnswer: (studentId: string, label: string, value: string) => void;
   toggleExcluded: (studentId: string, label: string) => void;
+  rankEx: Record<string, RankEx>;
+  setRankEx: (studentId: string, change: Partial<RankEx>) => void;
   autoAdvance: boolean;
 }) {
   const gridRef = useRef<HTMLTableSectionElement>(null);
@@ -1607,6 +1618,12 @@ function AnswerGrid({
               );
             })}
             <th style={{ ...th, minWidth: 82 }}>점수</th>
+            <th
+              style={{ ...th, minWidth: 96, textAlign: "left" }}
+              title="성적 문자와 점수 분포는 그대로 두고, 등수와 반 평균·최고점에서 뺍니다. 등수 자리에 사유가 표시됩니다."
+            >
+              순위 제외 · 사유
+            </th>
           </tr>
         </thead>
         <tbody ref={gridRef}>
@@ -1615,6 +1632,7 @@ function AnswerGrid({
             const skip = excluded[stu.studentId] ?? [];
             const graded = gradeAnswers(questions, mine, skip);
             const answered = Object.values(mine).some((v) => v.trim() !== "");
+            const ex = rankEx[stu.studentId] ?? NO_RANK_EX;
             return (
               <tr key={stu.studentId} style={{ borderBottom: `1px solid ${T.line}` }}>
                 <td
@@ -1636,6 +1654,14 @@ function AnswerGrid({
                   )}
                   {stu.status === "퇴원" && (
                     <span style={{ color: T.muted, fontSize: 11.5, marginLeft: 6 }}>퇴원</span>
+                  )}
+                  {ex.on && (
+                    <span
+                      title={ex.reason ? `순위 제외 · ${ex.reason}` : "순위 제외"}
+                      style={{ color: T.warn, fontSize: 11.5, marginLeft: 6 }}
+                    >
+                      순위 제외
+                    </span>
                   )}
                 </td>
                 {questions.map((q, col) => {
@@ -1723,6 +1749,39 @@ function AnswerGrid({
                     "—"
                   )}
                 </td>
+                <td style={{ padding: "4px 10px", whiteSpace: "nowrap" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <label
+                      title="성적 문자는 그대로, 등수와 반 평균·최고점에서 뺍니다"
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 5,
+                        fontSize: 12.5,
+                        fontWeight: 700,
+                        color: ex.on ? T.warn : T.muted,
+                        cursor: "pointer",
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={ex.on}
+                        onChange={(e) => setRankEx(stu.studentId, { on: e.target.checked })}
+                      />
+                      제외
+                    </label>
+                    {ex.on && (
+                      <LazyInput
+                        value={ex.reason}
+                        placeholder="사유 (예: 일찍 가서 테스트를 적게 봄)"
+                        title={`등수 자리에 "순위 제외 · 사유" 로 표시됩니다 (최대 ${RANK_NOTE_MAX_LENGTH}자)`}
+                        maxLength={RANK_NOTE_MAX_LENGTH}
+                        onCommit={(v) => setRankEx(stu.studentId, { reason: v })}
+                        style={{ ...inputBase, width: 240, padding: "5px 8px", fontSize: 12.5 }}
+                      />
+                    )}
+                  </div>
+                </td>
               </tr>
             );
           })}
@@ -1801,6 +1860,8 @@ export function AdminScores({
   const [answers, setAnswers] = useState<Record<string, AnswerMap>>({});
   // 학생별 "안 푸는 문항" (미제출과 다르다 → 만점에서 빠진다)
   const [excluded, setExcluded] = useState<Record<string, string[]>>({});
+  // 학생별 "순위 제외" + 사유 (성적 문자는 그대로, 등수와 반 평균·최고점에서 빠진다)
+  const [rankEx, setRankExMap] = useState<Record<string, RankEx>>({});
   const [showQuit, setShowQuit] = useState(false);
   const [autoAdvance, setAutoAdvance] = useState(true);
   const [savedAt, setSavedAt] = useState(0);
@@ -1829,12 +1890,18 @@ export function AdminScores({
         setRoster(d.roster ?? []);
         const map: Record<string, AnswerMap> = {};
         const skips: Record<string, string[]> = {};
+        const ranks: Record<string, RankEx> = {};
         for (const r of d.roster ?? []) {
           map[r.studentId] = { ...r.answers };
           skips[r.studentId] = [...(r.excluded ?? [])];
+          ranks[r.studentId] = {
+            on: !!r.rankExcluded,
+            reason: r.rankExcludedReason ?? "",
+          };
         }
         setAnswers(map);
         setExcluded(skips);
+        setRankExMap(ranks);
         if (!silent) {
           setQuestions(
             d.paper.questions.length
@@ -1984,6 +2051,41 @@ export function AdminScores({
     []
   );
 
+  /** 순위 제외 표시·사유를 바로 저장한다. 실패하면 화면 값을 되돌린다. */
+  const rankExRef = useRef(rankEx);
+  rankExRef.current = rankEx;
+  const setRankEx = useCallback(
+    async (studentId: string, change: Partial<RankEx>) => {
+      const prev = rankExRef.current[studentId] ?? NO_RANK_EX;
+      const next = { ...prev, ...change };
+      rankExRef.current = { ...rankExRef.current, [studentId]: next };
+      setRankExMap((m) => ({ ...m, [studentId]: next }));
+      try {
+        const doc = await api.patch("/api/admin/sessions", {
+          term: termId,
+          studentId,
+          subject,
+          date,
+          patch: { rankExcluded: next.on, rankExcludedReason: next.reason },
+        });
+        // 서버에서 다듬은 사유(공백 정리·길이 제한)로 맞춘다
+        if (doc && rankExRef.current[studentId] === next) {
+          const saved = { on: !!doc.rankExcluded, reason: doc.rankExcludedReason ?? "" };
+          rankExRef.current = { ...rankExRef.current, [studentId]: saved };
+          setRankExMap((m) => ({ ...m, [studentId]: saved }));
+        }
+        setSavedAt(Date.now());
+      } catch (e: any) {
+        if (rankExRef.current[studentId] === next) {
+          rankExRef.current = { ...rankExRef.current, [studentId]: prev };
+          setRankExMap((m) => ({ ...m, [studentId]: prev }));
+        }
+        alert(e.message || "순위 제외 저장에 실패했습니다.");
+      }
+    },
+    [termId, subject, date]
+  );
+
   const visibleRoster = useMemo(
     () => roster.filter((r) => showQuit || r.status !== "퇴원"),
     [roster, showQuit]
@@ -2000,21 +2102,26 @@ export function AdminScores({
     return sortQuestions(questions).filter((q) => q.part || !hasParts.has(q.no));
   }, [questions]);
 
-  // 반 요약 (지금 화면 값 기준)
+  // 반 요약 (지금 화면 값 기준). 평균·최고는 순위 제외 학생을 빼고 계산한다.
   const summary = useMemo(() => {
-    const pcts: number[] = [];
+    const entries: RankEntry[] = [];
     for (const r of visibleRoster) {
       const mine = answers[r.studentId] ?? {};
       if (!Object.values(mine).some((v) => v.trim() !== "")) continue;
-      pcts.push(gradeAnswers(questions, mine, excluded[r.studentId] ?? []).pct);
+      entries.push({
+        pct: gradeAnswers(questions, mine, excluded[r.studentId] ?? []).pct,
+        excluded: !!rankEx[r.studentId]?.on,
+      });
     }
-    if (!pcts.length) return null;
+    if (!entries.length) return null;
+    const stats = classStats(entries);
     return {
-      n: pcts.length,
-      avg: Math.round(pcts.reduce((a, p) => a + p, 0) / pcts.length),
-      best: Math.max(...pcts),
+      n: entries.length,
+      avg: stats.avg,
+      best: stats.best,
+      rankExcluded: entries.filter((e) => e.excluded).length,
     };
-  }, [visibleRoster, answers, excluded, questions]);
+  }, [visibleRoster, answers, excluded, questions, rankEx]);
 
   const hasKey = (paper?.questions.length ?? 0) > 0;
 
@@ -2185,8 +2292,13 @@ export function AdminScores({
               {summary && (
                 <>
                   <Pill tone="primary">응시 {summary.n}명</Pill>
-                  <Pill tone="muted">평균 {summary.avg}점</Pill>
-                  <Pill tone="ok">최고 {summary.best}점</Pill>
+                  <Pill tone="muted">
+                    평균 {summary.avg == null ? "—" : `${summary.avg}점`}
+                  </Pill>
+                  <Pill tone="ok">최고 {summary.best == null ? "—" : `${summary.best}점`}</Pill>
+                  {summary.rankExcluded > 0 && (
+                    <Pill tone="warn">순위 제외 {summary.rankExcluded}명</Pill>
+                  )}
                 </>
               )}
               <div style={{ flex: 1 }} />
@@ -2249,6 +2361,11 @@ export function AdminScores({
                     <b> 그 학생만 안 푸는 문항</b>은 Ctrl+\ 로 표시하면 만점에서 빠져
                     나머지 문항으로 100점을 다시 나눕니다.
                   </div>
+                  <div style={{ marginTop: 2 }}>
+                    <b>순위 제외</b>를 체크하면 그 학생은 성적 문자는 그대로 받고 등수와 반 평균·최고점에서
+                    빠집니다 (다른 학생 등수·인원에도 안 셈). 적은 사유는 등수 자리와 문자의 점수 옆에
+                    표시됩니다.
+                  </div>
                 </div>
                 <AnswerGrid
                   questions={gradable}
@@ -2257,6 +2374,8 @@ export function AdminScores({
                   excluded={excluded}
                   setAnswer={setAnswer}
                   toggleExcluded={toggleExcluded}
+                  rankEx={rankEx}
+                  setRankEx={setRankEx}
                   autoAdvance={autoAdvance}
                 />
               </>

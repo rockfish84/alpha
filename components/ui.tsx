@@ -510,6 +510,7 @@ export function LazyInput({
   inputMode,
   multiline,
   disabled,
+  maxLength,
 }: {
   value: string;
   onCommit: (v: string) => void;
@@ -522,6 +523,7 @@ export function LazyInput({
   inputMode?: React.InputHTMLAttributes<HTMLInputElement>["inputMode"];
   multiline?: boolean;
   disabled?: boolean;
+  maxLength?: number;
 }) {
   const ref = React.useRef<HTMLInputElement & HTMLTextAreaElement>(null);
   const committedRef = React.useRef(value);
@@ -563,6 +565,7 @@ export function LazyInput({
     title,
     style,
     disabled,
+    maxLength,
     onFocus: () => {
       focused.current = true;
     },

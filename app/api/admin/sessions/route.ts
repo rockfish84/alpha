@@ -7,6 +7,7 @@ import { buildMaxMap } from "@/lib/testconfig";
 import { resolveTerm } from "@/lib/term";
 import { toDate } from "@/lib/date";
 import { getClinicDatesForSubject, isClinicDate } from "@/lib/clinic-dates";
+import { normalizeRankNote } from "@/lib/rank";
 
 export const dynamic = "force-dynamic";
 
@@ -98,6 +99,10 @@ export async function PATCH(req: Request) {
   if ("testScore" in patch) set.testScore = patch.testScore;
   if ("testMaxOverride" in patch) set.testMaxOverride = patch.testMaxOverride;
   if ("testDetail" in patch) set.testDetail = patch.testDetail ?? "";
+  if ("rankExcluded" in patch) set.rankExcluded = !!patch.rankExcluded;
+  if ("rankExcludedReason" in patch) {
+    set.rankExcludedReason = normalizeRankNote(patch.rankExcludedReason);
+  }
   if ("solved" in patch) set.solved = patch.solved ?? "";
   if ("adminNote" in patch) set.adminNote = patch.adminNote ?? "";
 

@@ -5,7 +5,9 @@ import {
   autoSelectStarts,
   blockId,
   buildRegions,
+  detectCards,
   hasCards,
+  headerBottom,
   regionRectsFor,
   type DetectedBlock,
   type DetectedPage,
@@ -224,4 +226,63 @@ test("카드형에서 문항이 아닌 상자는 지울 수 있다", () => {
     regions.map((r) => r.rects[0].x),
     [29, 29, 301]
   );
+});
+
+/* ---------- 카드형 시험지 픽셀 인식 (합성 이미지) ----------
+   A4 1배율(596×842) 흰 바탕에 남색 머리말 띠, 연회색 테두리의 문항 상자 2개를 그린다. */
+const PW = 596;
+const PH = 842;
+const blankPage = () => new Uint8ClampedArray(PW * PH * 4).fill(255);
+const dot = (img: Uint8ClampedArray, x: number, y: number, v: number) => {
+  const i = (y * PW + x) * 4;
+  img[i] = img[i + 1] = img[i + 2] = v;
+};
+const hline = (img: Uint8ClampedArray, x0: number, x1: number, y: number, v: number) => {
+  for (let x = x0; x <= x1; x++) dot(img, x, y, v);
+};
+const vline = (img: Uint8ClampedArray, x: number, y0: number, y1: number, v: number) => {
+  for (let y = y0; y <= y1; y++) dot(img, x, y, v);
+};
+const box = (img: Uint8ClampedArray, x: number, y: number, w: number, h: number, v: number) => {
+  hline(img, x, x + w, y, v);
+  hline(img, x, x + w, y + h, v);
+  vline(img, x, y, y + h, v);
+  vline(img, x + w, y, y + h, v);
+};
+/** 머리말 띠 + 문항 상자 2개 (유성고 수학Ⅱ 문제지 5쪽 모양) */
+const cardSheet = () => {
+  const img = blankPage();
+  for (let y = 0; y < 62; y++) hline(img, 0, PW - 1, y, 40); // 남색 머리말 띠
+  box(img, 34, 108, 255, 681, 235); // 15번 상자 (연회색 테두리)
+  box(img, 306, 108, 255, 681, 235); // 16번 상자
+  return img;
+};
+
+test("머리말은 맨 위 띠까지만 — 아래에서 나란한 상자 윗선을 머리말로 보지 않는다", () => {
+  const img = cardSheet();
+  // 15번 (가)(나) 상자와 16번 <보기> 상자의 윗선이 같은 높이 → 합치면 가로 60% 넘게 찬다
+  box(img, 51, 234, 220, 60, 60);
+  box(img, 323, 234, 220, 60, 60);
+  assert.equal(headerBottom(img, PW, PH), 61 + 4);
+
+  const cards = detectCards(img, PW, PH);
+  assert.deepEqual(
+    cards.map((c) => [c.x, c.y, c.w, c.h]),
+    [
+      [34, 108, 255, 681],
+      [306, 108, 255, 681],
+    ],
+    "문항 상자 위쪽이 잘리지 않아야 한다"
+  );
+});
+
+test("문항 상자 안의 <보기> 상자는 문항으로 세지 않는다", () => {
+  const img = cardSheet();
+  box(img, 51, 316, 220, 117, 60); // 9번 <보기> 상자 — 세로선이 길어 카드 후보가 된다
+  const cards = detectCards(img, PW, PH);
+  assert.equal(cards.length, 2, "보기 상자 때문에 문항이 하나 늘면 뒤 번호가 밀린다");
+  assert.deepEqual(cards.map((c) => [c.x, c.y]), [
+    [34, 108],
+    [306, 108],
+  ]);
 });

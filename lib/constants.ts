@@ -140,6 +140,8 @@ export interface ClinicSession {
   testDetail: string; // 테스트 문항 (예: 3,6,9번)
   testAuto: boolean; // 점수가 답안 자동 채점 결과인지
   testScale100: boolean; // 점수가 100점 환산 값인지
+  rankExcluded: boolean; // 이 회차 등수·반 평균·최고점에서 제외 (성적 문자·분포는 그대로)
+  rankExcludedReason: string; // 등수 자리에 보여 줄 사유 (예: 일찍 가서 테스트를 적게 봄)
   solved: string;
   adminNote: string; // 비고 / 특이사항
   max: number | null; // 유효 만점 (override > 반 설정 > 10)
@@ -199,6 +201,8 @@ export function blankSession(
     testDetail: "",
     testAuto: false,
     testScale100: true,
+    rankExcluded: false,
+    rankExcludedReason: "",
     solved: "",
     adminNote: "",
     max: null,

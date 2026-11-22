@@ -13,6 +13,9 @@ const CARD_MIN_W = 0.14; // 카드 최소 가로 (페이지 폭 대비)
 const CARD_MIN_H = 0.10; // 카드 최소 세로 (페이지 높이 대비)
 const HEADER_BAND = 0.35; // 머리말 띠를 찾는 범위 (위쪽 이 비율 안)
 const HEADER_FILL = 0.6; // 가로로 이만큼 채운 행이면 머리말 띠로 본다
+// 머리말 띠가 끝나고 이만큼 빈 행이 이어지면 머리말이 끝난 것으로 본다.
+// (그 아래에서 문항 속 상자 선들이 우연히 한 줄로 나란히 있어도 머리말로 착각하지 않게)
+const HEADER_GAP = 12;
 const MIN_GAP_PT = 9; // 이보다 짧은 여백은 줄 간격으로 본다
 const MIN_BLOCK_PT = 6;
 const FOOTER_RATIO = 0.035; // 바닥글 가로선을 못 찾았을 때 쓰는 최소 여백
@@ -119,14 +122,20 @@ export interface DetectedCard {
   h: number;
 }
 
-/** 머리말 띠(가로로 꽉 찬 행)의 아래 끝. 없으면 위쪽 5% 지점. */
-function headerBottom(data: Uint8ClampedArray, w: number, h: number): number {
+/**
+ * 머리말 띠(가로로 꽉 찬 행)의 아래 끝. 없으면 위쪽 5% 지점.
+ * 맨 위에서 처음 만나는 띠만 머리말로 본다. 띠 아래에서 양쪽 문항의 <보기>·조건 상자
+ * 윗선이 같은 높이에 있으면 합쳐서 가로로 꽉 찬 것처럼 보이는데, 그걸 머리말로 잡으면
+ * 문항 상자 위쪽이 잘려 나간다.
+ */
+export function headerBottom(data: Uint8ClampedArray, w: number, h: number): number {
   let last = -1;
   const limit = Math.floor(h * HEADER_BAND);
   for (let y = 0; y < limit; y++) {
     let n = 0;
     for (let x = 0; x < w; x++) if (luma(data, (y * w + x) * 4) < INK_LUMA) n++;
     if (n > w * HEADER_FILL) last = y;
+    else if (last >= 0 && y - last > HEADER_GAP) break; // 첫 띠가 끝났다
   }
   return last >= 0 ? last + 4 : Math.round(h * 0.05);
 }
@@ -138,7 +147,7 @@ function headerBottom(data: Uint8ClampedArray, w: number, h: number): number {
  * 곧 카드의 높이이므로, 같은 높이를 가진 세로선끼리 짝지으면 카드가 된다.
  * 카드 안쪽 구분선(해설지의 문제/풀이 가름선)은 테두리까지 닿지 않으므로 자연히 걸러진다.
  */
-function detectCards(
+export function detectCards(
   data: Uint8ClampedArray,
   w: number,
   h: number
@@ -196,8 +205,24 @@ function detectCards(
     }
   }
 
-  // 4) 읽는 순서: 위 줄부터, 같은 줄에서는 왼쪽부터
-  return cards.sort((a, b) => (Math.abs(a.y - b.y) > 6 ? a.y - b.y : a.x - b.x));
+  // 4) 문항 상자 안에 든 상자(<보기>·(가)(나) 조건 상자)는 문항이 아니다.
+  //    세로선이 길면 카드로 잡히는데, 그대로 두면 문항이 하나 늘어 번호가 밀린다.
+  const outer = cards.filter((a) => !cards.some((b) => b !== a && contains(b, a)));
+
+  // 5) 읽는 순서: 위 줄부터, 같은 줄에서는 왼쪽부터
+  return outer.sort((a, b) => (Math.abs(a.y - b.y) > 6 ? a.y - b.y : a.x - b.x));
+}
+
+/** 상자 outer 가 inner 를 감싸는지 (테두리 두께만큼 여유, 같은 크기면 감싸지 않는다) */
+function contains(outer: DetectedCard, inner: DetectedCard): boolean {
+  const tol = 3;
+  return (
+    outer.w * outer.h > inner.w * inner.h &&
+    inner.x >= outer.x - tol &&
+    inner.y >= outer.y - tol &&
+    inner.x + inner.w <= outer.x + outer.w + tol &&
+    inner.y + inner.h <= outer.y + outer.h + tol
+  );
 }
 
 /** 한 단(column) 안의 잉크 행을 훑어 블록으로 자른다. */

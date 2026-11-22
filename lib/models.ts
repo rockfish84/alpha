@@ -5,6 +5,7 @@ import {
   SCHOOL_EXAM_SUBJECTS,
 } from "./school-exams";
 import { DIFFICULTIES } from "./grading";
+import { RANK_NOTE_MAX_LENGTH } from "./rank";
 
 /* ============================== Term (학기/분기) ============================== */
 const TermSchema = new Schema(
@@ -116,6 +117,10 @@ const SessionSchema = new Schema(
     testAuto: { type: Boolean, default: false }, // testScore 가 자동 채점 결과인지
     // testScore 가 100점 환산 값인지 (옛 "맞은 개수" 점수와 구분)
     testScale100: { type: Boolean, default: false },
+    // 이 회차 등수·반 평균·최고점에서 뺀다 (예: 일찍 가서 테스트를 적게 봄). 성적 문자와
+    // 점수 분포는 그대로이고, 등수 자리에 사유를 보여 준다. 다른 학생의 등수·인원에도 안 센다.
+    rankExcluded: { type: Boolean, default: false },
+    rankExcludedReason: { type: String, default: "", maxlength: RANK_NOTE_MAX_LENGTH },
     solved: { type: String, default: "" },
     adminNote: { type: String, default: "" },
   },

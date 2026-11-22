@@ -2,6 +2,7 @@
 // 서버에 이미지 라이브러리·한글 폰트를 두지 않아도 되고, 학부모는 문자만 보면 된다.
 import { FONT, T } from "./constants";
 import { hasMath, parseMath, type MathNode } from "./math-format";
+import { rankExcludedLabel } from "./rank";
 
 export const CARD_WIDTH = 1500; // 솔라피 MMS 가로 한도(1500)를 꽉 채워 최대 해상도
 export const CARD_MAX_HEIGHT = 1440; // 솔라피 MMS 세로 한도(1440)
@@ -15,7 +16,11 @@ export interface CardRound {
   average: number | null;
   best: number | null;
   rank: number | null;
+  /** 등수를 매긴 인원 (순위 제외 학생은 세지 않는다) */
   participants: number | null;
+  /** 이 회차 순위 제외 학생 — 등수 자리에 사유를 쓴다 */
+  rankExcluded?: boolean;
+  rankExcludedReason?: string;
   /** 과제: 1(O) 0.5(△) 0(X) null(없음) */
   hwDone: number | null;
   hwSsen: number | null;
@@ -213,8 +218,9 @@ function drawRound(
   const bits: string[] = [];
   if (r.average != null) bits.push(`반 평균 ${r.average}점`);
   if (r.best != null) bits.push(`최고 ${r.best}점`);
-  if (r.rank && r.participants) bits.push(`${r.rank}등 / ${r.participants}명`);
-  ctx.fillText(bits.join("   ·   "), x + 24, y + 78);
+  if (r.rankExcluded && r.score != null) bits.push(rankExcludedLabel(r.rankExcludedReason));
+  else if (r.rank && r.participants) bits.push(`${r.rank}등 / ${r.participants}명`);
+  ctx.fillText(cut(ctx, bits.join("   ·   "), w - 48), x + 24, y + 78);
 
   if (r.hwDone != null || r.hwSsen != null) {
     const parts: string[] = [];
@@ -371,10 +377,18 @@ export function drawRoundCard(data: RoundCardData): string {
     ctx.fillText("점 / 100", pad + 30 + 150, cardY + 128);
   }
 
+  const excluded = !!r.rankExcluded && r.score != null;
   const stats: [string, string][] = [
     ["반 평균", r.average == null ? "—" : `${r.average}점`],
     ["최고점", r.best == null ? "—" : `${r.best}점`],
-    ["등수", r.rank && r.participants ? `${r.rank} / ${r.participants}명` : "—"],
+    [
+      "등수",
+      excluded
+        ? "순위 제외"
+        : r.rank && r.participants
+        ? `${r.rank} / ${r.participants}명`
+        : "—",
+    ],
   ];
   stats.forEach(([label, value], i) => {
     const x = pad + 440 + i * 210;
@@ -386,6 +400,15 @@ export function drawRoundCard(data: RoundCardData): string {
     ctx.font = `bold 37px ${FONT}`;
     ctx.fillText(value, x, cardY + 112);
   });
+  // 순위 제외 사유는 "순위 제외" 글자 왼쪽 끝에 맞춰 아래 한 줄로 (오른쪽 빈 공간까지)
+  const reason = excluded ? (r.rankExcludedReason ?? "").trim() : "";
+  if (reason) {
+    ctx.font = `bold 37px ${FONT}`;
+    const left = pad + 440 + 2 * 210 - ctx.measureText("순위 제외").width / 2;
+    ctx.textAlign = "left";
+    ctx.fillStyle = T.muted;
+    fitText(ctx, reason, left, cardY + 148, W - pad - 30 - left, [22, 19], "");
+  }
 
   // 점수 분포
   const distY = cardY + 194;
@@ -527,6 +550,11 @@ export interface DetailCardData extends CardWho {
   myScore: number | null;
   myPct: number | null;
   myRank: number | null;
+  /** 등수를 매긴 인원 (없으면 participants) */
+  rankParticipants?: number;
+  /** 이 회차 순위 제외 학생 — 등수 대신 사유를 쓴다 */
+  rankExcluded?: boolean;
+  rankExcludedReason?: string;
   avg: number | null;
   best: number | null;
   distribution: number[];
@@ -539,6 +567,27 @@ const cut = (ctx: CanvasRenderingContext2D, text: string, max: number) => {
   while (t.length > 1 && ctx.measureText(t + "…").width > max) t = t.slice(0, -1);
   return t + "…";
 };
+
+/** 글씨를 sizes 순서로 줄여 가며 max 안에 맞춰 쓴다. 가장 작은 크기로도 넘치면 잘라 쓴다. */
+function fitText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+  max: number,
+  sizes: number[],
+  weight: string
+) {
+  const font = (px: number) => `${weight ? weight + " " : ""}${px}px ${FONT}`;
+  for (const px of sizes) {
+    ctx.font = font(px);
+    if (ctx.measureText(text).width <= max) {
+      ctx.fillText(text, x, y);
+      return;
+    }
+  }
+  ctx.fillText(cut(ctx, text, max), x, y);
+}
 
 /* 답의 분수·지수를 캔버스에 수식 모양으로 그린다 (3/4 → 쌓인 분수, x^8 → 지수) */
 const SUP_SCALE = 0.7;
@@ -736,9 +785,12 @@ export function drawTestDetailCard(d: DetailCardData, opts?: CardOutput): string
     [
       "최고점 · 등수",
       d.best == null ? "—" : `${d.best}점`,
-      d.myRank ? `${d.myRank}등 / ${d.participants}명` : "",
+      d.myRank ? `${d.myRank}등 / ${d.rankParticipants ?? d.participants}명` : "",
     ],
   ];
+  // 순위 제외 학생은 등수 대신 "순위 제외" + 사유 (점수가 있을 때만)
+  const rankExcluded = !!d.rankExcluded && d.myPct != null;
+  const rankReason = rankExcluded ? (d.rankExcludedReason ?? "").trim() : "";
   const statX = pad + leftW + 22;
   const statW = DETAIL_W - pad - statX;
 
@@ -756,7 +808,18 @@ export function drawTestDetailCard(d: DetailCardData, opts?: CardOutput): string
     ctx.fillStyle = i === 0 ? scoreColor(d.myPct) : T.ink;
     ctx.font = `bold 42px ${FONT}`;
     ctx.fillText(value, statX + 24, y + 78);
-    if (sub) {
+    if (i === 2 && rankExcluded) {
+      const valueW = ctx.measureText(value).width;
+      ctx.textAlign = "right";
+      ctx.fillStyle = T.warn;
+      ctx.font = `bold 22px ${FONT}`;
+      ctx.fillText("순위 제외", statX + statW - 22, rankReason ? y + 34 : y + 76);
+      if (rankReason) {
+        ctx.fillStyle = T.muted;
+        // 왼쪽 점수 글자와 겹치지 않는 너비 안에서
+        fitText(ctx, rankReason, statX + statW - 22, y + 76, statW - 24 - valueW - 44, [22, 19], "");
+      }
+    } else if (sub) {
       ctx.textAlign = "right";
       ctx.fillStyle = T.muted;
       ctx.font = `22px ${FONT}`;

@@ -16,6 +16,7 @@ import {
 import { T, md } from "@/lib/constants";
 import { ANSWER_ALT_SEPARATOR, SCORE_BUCKETS } from "@/lib/grading";
 import { typeRank } from "@/lib/type-order";
+import { rankExcludedLabel } from "@/lib/rank";
 import {
   FILE_KIND_LABEL,
   bookmarkKey,
@@ -636,10 +637,16 @@ export function TestDetail({
             내 점수 {test.myScore}/{test.maxScore} ({test.myPct}점)
           </Pill>
         )}
-        {test.myRank && (
-          <Pill tone="muted">
-            {test.myRank}등 / {test.participants}명
-          </Pill>
+        {test.myRankExcluded && test.myPct != null ? (
+          <span title="이 회차는 등수에서 제외됐습니다. 점수와 반 통계는 그대로입니다.">
+            <Pill tone="warn">{rankExcludedLabel(test.myRankExcludedReason)}</Pill>
+          </span>
+        ) : (
+          test.myRank && (
+            <Pill tone="muted">
+              {test.myRank}등 / {test.rankParticipants ?? test.participants}명
+            </Pill>
+          )
         )}
         {test.detail && <Pill tone="muted">{test.detail}</Pill>}
         <div style={{ flex: 1 }} />
@@ -989,15 +996,43 @@ export function TestScoresTab({
                             )}
                           </td>
                           <td style={{ ...td, textAlign: "center", color: T.sub }}>
-                            {t.avg}점
+                            {t.avg == null ? "—" : `${t.avg}점`}
                           </td>
                           <td
                             style={{ ...td, textAlign: "center", color: T.ok, fontWeight: 700 }}
                           >
-                            {t.best}점
+                            {t.best == null ? "—" : `${t.best}점`}
                           </td>
                           <td style={{ ...td, textAlign: "center", color: T.sub }}>
-                            {t.myRank ? `${t.myRank} / ${t.participants}` : "—"}
+                            {t.myRankExcluded && t.myPct != null ? (
+                              <span
+                                title={rankExcludedLabel(t.myRankExcludedReason)}
+                                style={{ color: T.warn, fontWeight: 700, fontSize: 12.5 }}
+                              >
+                                순위 제외
+                                {t.myRankExcludedReason && (
+                                  <div
+                                    style={{
+                                      color: T.muted,
+                                      fontWeight: 500,
+                                      fontSize: 11.5,
+                                      maxWidth: 160,
+                                      margin: "0 auto",
+                                      whiteSpace: "normal",
+                                      wordBreak: "keep-all",
+                                      // 띄어쓰기 없는 긴 사유도 칸 안에서 줄바꿈
+                                      overflowWrap: "anywhere",
+                                    }}
+                                  >
+                                    {t.myRankExcludedReason}
+                                  </div>
+                                )}
+                              </span>
+                            ) : t.myRank ? (
+                              `${t.myRank} / ${t.rankParticipants ?? t.participants}`
+                            ) : (
+                              "—"
+                            )}
                           </td>
                           <td style={td} onClick={(e) => e.stopPropagation()}>
                             <FileLinks test={t} />

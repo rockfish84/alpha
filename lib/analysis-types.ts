@@ -85,6 +85,7 @@ export interface TestAnalysis {
   /** 어느 학교 기출인지 (예: "둔산여고") */
   pastExamSchool?: string;
   participants: number;
+  /** 반 평균·최고·최저 — 순위 제외 학생은 빼고 계산 (모두 제외면 null) */
   avg: number | null;
   best: number | null;
   worst: number | null;
@@ -92,6 +93,12 @@ export interface TestAnalysis {
   myScore: number | null;
   myPct: number | null;
   myRank: number | null;
+  /** 등수를 매긴 인원 (순위 제외 학생을 뺀 응시자). 분포의 "응시 N명" 은 participants */
+  rankParticipants?: number;
+  /** 내가 이 회차 순위 제외 학생인지 (등수 자리에 사유를 보여 준다) */
+  myRankExcluded?: boolean;
+  /** 순위 제외 사유 (예: 일찍 가서 테스트를 적게 봄) */
+  myRankExcludedReason?: string;
   myAttendance: string;
   /** 그날 과제 수행 (1=O, 0.5=△, 0=X, null=입력 없음) */
   myHwDone: number | null;
