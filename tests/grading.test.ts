@@ -21,6 +21,7 @@ import {
   pointsGap,
   questionLabel,
   totalPoints,
+  withCommonExcluded,
   type TestQuestion,
 } from "../lib/grading";
 
@@ -359,4 +360,23 @@ test("제외 목록은 그 회차에 있는 문항만 남긴다", () => {
   );
   // 부분문제가 있는 문항의 주 번호는 채점 대상이 아니므로 받아들이지 않는다
   assert.deepEqual(normalizeExcluded(["2"], questions), []);
+});
+
+test("반 전체 제외 + 학생별 제외를 합쳐 채점한다 (겹치면 한 번만)", () => {
+  assert.deepEqual(withCommonExcluded(["5"], ["4", "5"]).sort(), ["4", "5"]);
+  assert.deepEqual(withCommonExcluded([], ["4"]), ["4"]);
+  assert.deepEqual(withCommonExcluded(undefined, undefined), []);
+  assert.deepEqual(withCommonExcluded(["5"], null), ["5"]);
+
+  // 10문항 × 10점. 5번을 반 전체가 안 풀고, 이 학생은 4번도 안 푼다 → 8문항 기준
+  const questions = buildQuestions(10).map((x) => ({ ...x, answer: "1" }));
+  const answers: Record<string, string> = {};
+  for (const x of questions) answers[questionLabel(x)] = "1";
+  answers["5"] = "틀린답"; // 막힌 문항에 남아 있는 답은 점수에 안 들어간다
+  answers["2"] = "틀린답";
+  const graded = gradeAnswers(questions, answers, withCommonExcluded(["5"], ["4"]));
+  assert.equal(graded.results.length, 8);
+  assert.equal(graded.score, 87.5);
+  assert.equal(graded.marks[5], "/");
+  assert.equal(graded.marks[4], "/");
 });

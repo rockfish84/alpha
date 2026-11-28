@@ -17,8 +17,10 @@ import {
   gradeAnswers,
   isAnswerCorrect,
   normalizeAnswer,
+  normalizeExcluded,
   normalizeQuestions,
   questionLabel,
+  withCommonExcluded,
   totalPoints,
   type Difficulty,
   type MarkSymbol,
@@ -99,6 +101,8 @@ export async function buildTestAnalyses(
     const config = configByKey.get(key);
     const questions: TestQuestion[] = normalizeQuestions(config?.questions ?? []);
     const published = !config || config.answersPublished !== false;
+    // 반 전체가 안 푸는 문항 — 모든 학생 만점에서 빠지고 문항별 분석에도 내지 않는다
+    const commonExcluded = normalizeExcluded(config?.excludedQuestions, questions);
     // 정답을 아직 채우지 않은 문항 설정(유형·배점만 등록한 상태)은 답안 키로 치지 않는다.
     // 이런 회차는 관리자가 점수만 직접 넣으므로, 점수 통계 회차로 다뤄야 회차가 사라지지 않는다.
     const hasKey = questions.some((q) => q.answer.trim() !== "");
@@ -115,13 +119,13 @@ export async function buildTestAnalyses(
       score: number;
       pct: number;
       answers: Record<string, string>;
-      /** 그 학생이 안 푸는 문항 (문항별 통계에서 분모에도 빠진다) */
+      /** 그 학생이 안 푸는 문항 (반 전체 제외 포함, 문항별 통계에서 분모에도 빠진다) */
       skip: Set<string>;
     };
     const scored: Scored[] = [];
     for (const row of rows) {
       const answers = toAnswerMap(row.testAnswers);
-      const skip = new Set(toExcludedList(row.testExcluded));
+      const skip = new Set(withCommonExcluded(commonExcluded, toExcludedList(row.testExcluded)));
       if (hasKey && Object.keys(answers).length) {
         const g = gradeAnswers(questions, answers, [...skip]);
         scored.push({ row, score: g.score, pct: g.pct, answers, skip });
@@ -176,6 +180,8 @@ export async function buildTestAnalyses(
       });
       for (const q of gradable) {
         const label = questionLabel(q);
+        // 아무도 안 푼 문항은 정답률이 0%로 보이고 오답률 순위 맨 위에 오르므로 아예 뺀다.
+        if (commonExcluded.includes(label)) continue;
         // 이 문항을 푼 학생만으로 정답률·답안 분포를 낸다.
         const takers = scored.filter((s) => !s.skip.has(label));
         let correct = 0;

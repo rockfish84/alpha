@@ -48,6 +48,7 @@ import {
   questionLabel,
   sortQuestions,
   totalPoints,
+  withCommonExcluded,
   type AnswerMap,
   type Difficulty,
   type PointsStyle,
@@ -94,6 +95,8 @@ interface PaperData {
   detail: string;
   additionalMessage: string;
   questions: TestQuestion[];
+  /** 반 전체가 안 푸는 문항 */
+  excludedQuestions?: string[];
   answersPublished: boolean;
   questionRegions: QuestionRegion[];
 }
@@ -1461,8 +1464,10 @@ function AnswerGrid({
   roster,
   answers,
   excluded,
+  commonExcluded,
   setAnswer,
   toggleExcluded,
+  toggleCommonExcluded,
   rankEx,
   setRankEx,
   autoAdvance,
@@ -1471,8 +1476,11 @@ function AnswerGrid({
   roster: RosterRow[];
   answers: Record<string, AnswerMap>;
   excluded: Record<string, string[]>;
+  /** 반 전체가 안 푸는 문항 (모든 학생 칸이 막힌다) */
+  commonExcluded: string[];
   setAnswer: (studentId: string, label: string, value: string) => void;
   toggleExcluded: (studentId: string, label: string) => void;
+  toggleCommonExcluded: (label: string) => void;
   rankEx: Record<string, RankEx>;
   setRankEx: (studentId: string, change: Partial<RankEx>) => void;
   autoAdvance: boolean;
@@ -1502,11 +1510,17 @@ function AnswerGrid({
     }
   };
 
-  /** 그 학생이 안 푸는 문항으로 막아 둔 칸인지 */
+  const commonSet = useMemo(() => new Set(commonExcluded), [commonExcluded]);
+  /** 반 전체가 안 푸는 문항으로 막아 둔 열인지 */
+  const isCommonOff = (col: number) =>
+    !!questions[col] && commonSet.has(questionLabel(questions[col]));
+
+  /** 막아 둔 칸인지 (반 전체 제외 또는 그 학생만 안 푸는 문항) */
   const isOff = (row: number, col: number) =>
     !!roster[row] &&
     !!questions[col] &&
-    (excluded[roster[row].studentId] ?? []).includes(questionLabel(questions[col]));
+    (isCommonOff(col) ||
+      (excluded[roster[row].studentId] ?? []).includes(questionLabel(questions[col])));
 
   /**
    * 막아 둔 칸은 건너뛰며 한 방향으로 이동한다.
@@ -1557,6 +1571,8 @@ function AnswerGrid({
     // Ctrl/⌘ + \ : 이 학생이 안 푸는 문항으로 표시 / 해제 (미제출과 다르다)
     if (mod && (e.key === "\\" || e.code === "Backslash" || e.key === "₩")) {
       e.preventDefault();
+      // 반 전체가 막힌 문항은 위의 "전원 제외" 칸에서만 푼다
+      if (isCommonOff(col)) return;
       toggleExcluded(roster[row].studentId, questionLabel(questions[col]));
       // 표시하고 나면 바로 다음 문항으로 넘어간다 (연달아 표시하기 쉽게)
       requestAnimationFrame(() => moveFocus(row, col, 0, 1));
@@ -1598,7 +1614,12 @@ function AnswerGrid({
               return (
                 <th
                   key={label}
-                  style={{ ...th, minWidth: widths[label] + 6, maxWidth: CELL_MAX + 20 }}
+                  style={{
+                    ...th,
+                    minWidth: widths[label] + 6,
+                    maxWidth: CELL_MAX + 20,
+                    background: commonSet.has(label) ? "#E4E8EF" : th.background,
+                  }}
                 >
                   {label}
                   <div
@@ -1625,12 +1646,58 @@ function AnswerGrid({
               순위 제외 · 사유
             </th>
           </tr>
+          {/* 반 전체가 안 푸는 문항 — 체크하면 그 열의 모든 학생 칸이 막힌다 */}
+          <tr>
+            <th
+              style={{
+                ...th,
+                position: "sticky",
+                left: 0,
+                zIndex: 2,
+                textAlign: "left",
+                padding: "5px 10px",
+                fontSize: 11.5,
+              }}
+              title="체크한 문항은 모든 학생이 안 푸는 문항이 됩니다. 전원 만점에서 빠지고 바로 다시 채점됩니다."
+            >
+              전원 제외
+            </th>
+            {questions.map((q) => {
+              const label = questionLabel(q);
+              const on = commonSet.has(label);
+              return (
+                <th
+                  key={label}
+                  style={{
+                    ...th,
+                    padding: "5px 6px",
+                    textAlign: "center",
+                    background: on ? "#E4E8EF" : th.background,
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={on}
+                    onChange={() => toggleCommonExcluded(label)}
+                    title={
+                      on
+                        ? `${label}번 전원 제외 풀기 (입력해 둔 답이 다시 채점됩니다)`
+                        : `${label}번을 모든 학생이 안 푸는 문항으로 막기`
+                    }
+                    style={{ width: 15, height: 15, cursor: "pointer", margin: 0 }}
+                  />
+                </th>
+              );
+            })}
+            <th style={th} />
+            <th style={th} />
+          </tr>
         </thead>
         <tbody ref={gridRef}>
           {roster.map((stu, row) => {
             const mine = answers[stu.studentId] ?? {};
             const skip = excluded[stu.studentId] ?? [];
-            const graded = gradeAnswers(questions, mine, skip);
+            const graded = gradeAnswers(questions, mine, withCommonExcluded(commonExcluded, skip));
             const answered = Object.values(mine).some((v) => v.trim() !== "");
             const ex = rankEx[stu.studentId] ?? NO_RANK_EX;
             return (
@@ -1666,7 +1733,8 @@ function AnswerGrid({
                 </td>
                 {questions.map((q, col) => {
                   const label = questionLabel(q);
-                  const off = skip.includes(label);
+                  const commonOff = commonSet.has(label);
+                  const off = commonOff || skip.includes(label);
                   const value = mine[label] ?? "";
                   const filled = !off && value.trim() !== "";
                   const correct = graded.results.find((r) => r.label === label)?.correct;
@@ -1693,7 +1761,9 @@ function AnswerGrid({
                           }
                         }}
                         title={
-                          off
+                          commonOff
+                            ? "모든 학생이 안 푸는 문항 (위의 전원 제외 체크를 풀면 해제) · 만점에서 빠집니다"
+                            : off
                             ? "이 학생은 안 푸는 문항 (Ctrl+\\ 로 해제) · 만점에서 빠집니다"
                             : value
                         }
@@ -1739,9 +1809,9 @@ function AnswerGrid({
                         {" "}
                         / {graded.max}
                       </span>
-                      {!!skip.length && (
+                      {graded.results.length < questions.length && (
                         <div style={{ fontSize: 10.5, fontWeight: 600, color: T.muted }}>
-                          {questions.length - skip.length}문항 기준
+                          {graded.results.length}문항 기준
                         </div>
                       )}
                     </>
@@ -1860,6 +1930,13 @@ export function AdminScores({
   const [answers, setAnswers] = useState<Record<string, AnswerMap>>({});
   // 학생별 "안 푸는 문항" (미제출과 다르다 → 만점에서 빠진다)
   const [excluded, setExcluded] = useState<Record<string, string[]>>({});
+  // 반 전체가 안 푸는 문항 (회차 설정에 저장 — 모든 학생 칸이 막힌다)
+  const [commonExcluded, setCommonExcludedState] = useState<string[]>([]);
+  const commonRef = useRef(commonExcluded);
+  const setCommonExcluded = useCallback((next: string[]) => {
+    commonRef.current = next;
+    setCommonExcludedState(next);
+  }, []);
   // 학생별 "순위 제외" + 사유 (성적 문자는 그대로, 등수와 반 평균·최고점에서 빠진다)
   const [rankEx, setRankExMap] = useState<Record<string, RankEx>>({});
   const [showQuit, setShowQuit] = useState(false);
@@ -1886,6 +1963,7 @@ export function AdminScores({
           )}&date=${date}`
         );
         setPaper(d.paper);
+        setCommonExcluded(d.paper.excludedQuestions ?? []);
         setFiles(d.files ?? []);
         setRoster(d.roster ?? []);
         const map: Record<string, AnswerMap> = {};
@@ -1919,7 +1997,7 @@ export function AdminScores({
         if (!silent) setLoading(false);
       }
     },
-    [termId, subject, date]
+    [termId, subject, date, setCommonExcluded]
   );
 
   useEffect(() => {
@@ -2044,6 +2122,43 @@ export function AdminScores({
     [queueSave]
   );
 
+  /**
+   * 반 전체가 안 푸는 문항으로 막기 / 풀기. 바로 저장하고 그 회차 전원을 다시 채점한다.
+   * 입력해 둔 답은 지우지 않으므로, 풀면 그대로 다시 채점된다. 실패하면 화면을 되돌린다.
+   */
+  const toggleCommonExcluded = useCallback(
+    async (label: string) => {
+      const prev = commonRef.current;
+      const on = !prev.includes(label);
+      if (
+        on &&
+        !confirm(
+          `${label}번을 모든 학생이 안 푸는 문항으로 막을까요?\n\n` +
+            "모든 학생의 만점에서 빠지고 바로 다시 채점됩니다.\n" +
+            "입력해 둔 답은 지워지지 않아서, 다시 풀면 그대로 채점됩니다."
+        )
+      ) {
+        return;
+      }
+      const next = on ? [...prev, label] : prev.filter((l) => l !== label);
+      setCommonExcluded(next);
+      try {
+        const d = await api.patch("/api/admin/testpaper", {
+          term: termId,
+          subject,
+          date,
+          excludedQuestions: next,
+        });
+        if (commonRef.current === next) setCommonExcluded(d.paper.excludedQuestions ?? []);
+        setSavedAt(Date.now());
+      } catch (e: any) {
+        if (commonRef.current === next) setCommonExcluded(prev);
+        alert(e.message || "전원 제외 저장에 실패했습니다.");
+      }
+    },
+    [termId, subject, date, setCommonExcluded]
+  );
+
   useEffect(
     () => () => {
       pending.current.forEach((t) => clearTimeout(t));
@@ -2109,7 +2224,11 @@ export function AdminScores({
       const mine = answers[r.studentId] ?? {};
       if (!Object.values(mine).some((v) => v.trim() !== "")) continue;
       entries.push({
-        pct: gradeAnswers(questions, mine, excluded[r.studentId] ?? []).pct,
+        pct: gradeAnswers(
+          questions,
+          mine,
+          withCommonExcluded(commonExcluded, excluded[r.studentId] ?? [])
+        ).pct,
         excluded: !!rankEx[r.studentId]?.on,
       });
     }
@@ -2121,7 +2240,7 @@ export function AdminScores({
       best: stats.best,
       rankExcluded: entries.filter((e) => e.excluded).length,
     };
-  }, [visibleRoster, answers, excluded, questions, rankEx]);
+  }, [visibleRoster, answers, excluded, commonExcluded, questions, rankEx]);
 
   const hasKey = (paper?.questions.length ?? 0) > 0;
 
@@ -2362,6 +2481,11 @@ export function AdminScores({
                     나머지 문항으로 100점을 다시 나눕니다.
                   </div>
                   <div style={{ marginTop: 2 }}>
+                    <b>모든 학생이 안 푸는 문항</b>은 문항 번호 아래 <b>전원 제외</b>를 체크하면 그 열이
+                    한 번에 막히고 전원 다시 채점됩니다. 학생 화면의 문항 분석에도 나오지 않습니다.
+                    입력해 둔 답은 남아 있어서, 체크를 풀면 그대로 채점됩니다.
+                  </div>
+                  <div style={{ marginTop: 2 }}>
                     <b>순위 제외</b>를 체크하면 그 학생은 성적 문자는 그대로 받고 등수와 반 평균·최고점에서
                     빠집니다 (다른 학생 등수·인원에도 안 셈). 적은 사유는 등수 자리와 문자의 점수 옆에
                     표시됩니다.
@@ -2372,8 +2496,10 @@ export function AdminScores({
                   roster={visibleRoster}
                   answers={answers}
                   excluded={excluded}
+                  commonExcluded={commonExcluded}
                   setAnswer={setAnswer}
                   toggleExcluded={toggleExcluded}
+                  toggleCommonExcluded={toggleCommonExcluded}
                   rankEx={rankEx}
                   setRankEx={setRankEx}
                   autoAdvance={autoAdvance}

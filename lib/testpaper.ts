@@ -4,8 +4,10 @@ import { isoDate, toDate } from "./date";
 import {
   FULL_SCORE,
   gradeAnswers,
+  normalizeExcluded,
   normalizeQuestions,
   totalPoints,
+  withCommonExcluded,
   type AnswerMap,
   type TestQuestion,
 } from "./grading";
@@ -43,6 +45,8 @@ export interface ClientTestPaper {
   detail: string;
   additionalMessage: string;
   questions: TestQuestion[];
+  /** 반 전체가 안 푸는 문항 (모든 학생 만점에서 빠짐) */
+  excludedQuestions: string[];
   answersPublished: boolean;
   /** 기출 회차 — 유형별 강약점 집계에서 제외 */
   pastExam: boolean;
@@ -60,6 +64,7 @@ export function serializeTestPaper(doc: any): ClientTestPaper {
     detail: (doc?.detail ?? "") as string,
     additionalMessage: (doc?.additionalMessage ?? "") as string,
     questions,
+    excludedQuestions: normalizeExcluded(doc?.excludedQuestions, questions),
     answersPublished: doc?.answersPublished !== false,
     pastExam: !!doc?.pastExam,
     pastExamSchool: (doc?.pastExamSchool ?? "") as string,
@@ -86,14 +91,15 @@ export async function buildPaperMap(
 }
 
 /**
- * 답안 키가 바뀌면 그 회차에 답안이 입력된 모든 학생을 다시 채점한다.
+ * 답안 키나 반 전체 제외 문항이 바뀌면 그 회차에 답안이 입력된 모든 학생을 다시 채점한다.
  * 답안이 없는 학생(= 미응시/수동 입력 회차)의 기존 점수는 건드리지 않는다.
  */
 export async function regradeTest(
   termId: string,
   subject: string,
   dateIso: string,
-  questions: TestQuestion[]
+  questions: TestQuestion[],
+  commonExcluded: string[] = []
 ): Promise<number> {
   const docs = await Session.find({
     term: termId,
@@ -108,7 +114,7 @@ export async function regradeTest(
     const { score } = gradeAnswers(
       questions,
       answers,
-      toExcludedList((d as any).testExcluded)
+      withCommonExcluded(commonExcluded, toExcludedList((d as any).testExcluded))
     );
     ops.push({
       updateOne: {
@@ -128,7 +134,10 @@ export async function regradeTest(
   return ops.length;
 }
 
-/** 한 학생의 답안을 저장하고 즉시 채점한다. */
+/**
+ * 한 학생의 답안을 저장하고 즉시 채점한다. `excluded` 는 그 학생만 안 푸는 문항으로 그대로
+ * 저장하고, 채점할 때는 반 전체 제외 문항(`commonExcluded`)과 합친다.
+ */
 export async function saveAndGrade(
   termId: string,
   studentId: string,
@@ -136,9 +145,10 @@ export async function saveAndGrade(
   dateIso: string,
   answers: AnswerMap,
   questions: TestQuestion[],
-  excluded: string[] = []
+  excluded: string[] = [],
+  commonExcluded: string[] = []
 ) {
-  const result = gradeAnswers(questions, answers, excluded);
+  const result = gradeAnswers(questions, answers, withCommonExcluded(commonExcluded, excluded));
   const hasAnswers = Object.keys(answers).length > 0;
   const set: Record<string, any> = hasAnswers
     ? {
@@ -196,6 +206,41 @@ export async function saveQuestions(
     { upsert: true, new: true, setDefaultsOnInsert: true }
   ).lean();
 
-  const regraded = await regradeTest(termId, subject, dateIso, questions);
+  // 지운 문항의 반 전체 제외 표시는 함께 지운다 (나중에 같은 번호를 새로 만들면 막혀 있지 않게)
+  const stored = toExcludedList(doc?.excludedQuestions);
+  const common = normalizeExcluded(stored, questions);
+  if (doc && common.length !== stored.length) {
+    await TestConfig.updateOne({ _id: doc._id }, { $set: { excludedQuestions: common } });
+  }
+
+  const regraded = await regradeTest(termId, subject, dateIso, questions, common);
+  return { paper: serializeTestPaper(doc), regraded };
+}
+
+/**
+ * 반 전체가 안 푸는 문항을 저장하고 그 회차를 다시 채점한다. 학생 답안은 지우지 않으므로
+ * 제외를 풀면 입력해 둔 답이 그대로 채점된다.
+ */
+export async function saveCommonExcluded(
+  termId: string,
+  subject: string,
+  dateIso: string,
+  raw: unknown
+) {
+  const config = await TestConfig.findOne({
+    term: termId,
+    subject,
+    date: toDate(dateIso),
+  }).lean();
+  const questions = normalizeQuestions(config?.questions ?? []);
+  if (!config || !questions.length) return null;
+
+  const excludedQuestions = normalizeExcluded(raw, questions);
+  const doc = await TestConfig.findOneAndUpdate(
+    { _id: config._id },
+    { $set: { excludedQuestions } },
+    { new: true }
+  ).lean();
+  const regraded = await regradeTest(termId, subject, dateIso, questions, excludedQuestions);
   return { paper: serializeTestPaper(doc), regraded };
 }

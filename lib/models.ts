@@ -180,6 +180,9 @@ const TestConfigSchema = new Schema({
   detail: { type: String, default: "" }, // 테스트 문항 (예: 3,6,9번) — 반 공통
   additionalMessage: { type: String, default: "" }, // 주간 문자 머리말 아래에 넣을 날짜·반별 안내
   questions: { type: [TestQuestionSchema], default: [] }, // 답안 키 (없으면 수동 점수 입력 회차)
+  // 반 전체가 안 푸는 문항 label ("5", "8-(1)"). 모든 학생의 만점에서 빠지고 문항 분석에도
+  // 안 나온다. 학생별로 막는 Session.testExcluded 와 합쳐서 채점한다.
+  excludedQuestions: { type: [String], default: [] },
   answersPublished: { type: Boolean, default: true }, // 학생·학부모에게 분석 공개
   // 기출 회차 (특정 학교 기출을 그대로 푼 날). 유형이 단원이 아니라 "OO고 기출"이 되므로
   // 유형별 강약점 집계에서는 빼고, 오답 노트의 유형 분류에는 그대로 쓴다.

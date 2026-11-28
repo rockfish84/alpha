@@ -5,8 +5,9 @@ import { requireAdmin } from "@/lib/auth";
 import { resolveTerm } from "@/lib/term";
 import { isoDate, toDate } from "@/lib/date";
 import { isClinicDate } from "@/lib/clinic-dates";
-import { gradeAnswers, normalizeQuestions } from "@/lib/grading";
+import { gradeAnswers, normalizeQuestions, withCommonExcluded } from "@/lib/grading";
 import {
+  saveCommonExcluded,
   saveQuestions,
   serializeTestPaper,
   toAnswerMap,
@@ -77,8 +78,13 @@ export async function GET(req: Request) {
       if (!stu) return null;
       const doc = sessionByStudent[String(e.student)];
       const answers = toAnswerMap(doc?.testAnswers);
+      // excluded 는 그 학생만 안 푸는 문항. 채점은 반 전체 제외 문항과 합쳐서 한다.
       const excluded = toExcludedList(doc?.testExcluded);
-      const graded = gradeAnswers(paper.questions, answers, excluded);
+      const graded = gradeAnswers(
+        paper.questions,
+        answers,
+        withCommonExcluded(paper.excludedQuestions, excluded)
+      );
       return {
         studentId: String(stu._id),
         name: stu.name as string,
@@ -154,4 +160,33 @@ export async function PUT(req: Request) {
     }
   );
   return NextResponse.json({ paper, regraded, date: isoDate(toDate(date)) });
+}
+
+/** PATCH /api/admin/testpaper -> 반 전체가 안 푸는 문항 저장 (+ 그 회차 전체 재채점) */
+export async function PATCH(req: Request) {
+  const g = await requireAdmin();
+  if (!g.ok) return g.res;
+
+  const body = await req.json().catch(() => ({}));
+  const subject = String(body.subject ?? "");
+  const date = String(body.date ?? "");
+  if (!body.term || !subject || !date || !Array.isArray(body.excludedQuestions)) {
+    return NextResponse.json({ error: "잘못된 요청입니다." }, { status: 400 });
+  }
+  if (!isClinicDate(date)) {
+    return NextResponse.json({ error: "날짜 형식이 잘못되었습니다." }, { status: 400 });
+  }
+
+  await dbConnect();
+  const term = await resolveTerm(body.term);
+  if (!term) return NextResponse.json({ error: "학기가 없습니다." }, { status: 400 });
+
+  const saved = await saveCommonExcluded(String(term._id), subject, date, body.excludedQuestions);
+  if (!saved) {
+    return NextResponse.json(
+      { error: "이 회차의 답안(정답)을 먼저 저장해주세요." },
+      { status: 400 }
+    );
+  }
+  return NextResponse.json(saved);
 }
