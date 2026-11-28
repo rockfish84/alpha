@@ -3,6 +3,7 @@
 import { FONT, T } from "./constants";
 import { hasMath, parseMath, type MathNode } from "./math-format";
 import { rankExcludedLabel } from "./rank";
+import { normalizeHwLabels, type HwLabels } from "./hw-labels";
 
 export const CARD_WIDTH = 1500; // 솔라피 MMS 가로 한도(1500)를 꽉 채워 최대 해상도
 export const CARD_MAX_HEIGHT = 1440; // 솔라피 MMS 세로 한도(1440)
@@ -24,6 +25,8 @@ export interface CardRound {
   /** 과제: 1(O) 0.5(△) 0(X) null(없음) */
   hwDone: number | null;
   hwSsen: number | null;
+  /** 이 반의 과제 항목 이름 (없으면 교재/부교재) */
+  hwLabels?: HwLabels;
 }
 
 export interface CardWho {
@@ -67,6 +70,38 @@ const md = (iso: string) => {
 
 const hwText = (v: number | null) =>
   v == null ? "—" : v === 1 ? "O" : v === 0.5 ? "△" : "X";
+
+/** 입력된 과제 칸만 [이 반의 항목 이름, 값] 으로 (예: ["교재", 1]) */
+function hwEntries(
+  hwDone: number | null | undefined,
+  hwSsen: number | null | undefined,
+  labels: HwLabels | undefined
+): [string, number][] {
+  const [a, b] = normalizeHwLabels(labels);
+  const out: [string, number][] = [];
+  if (hwDone != null) out.push([a, hwDone]);
+  if (hwSsen != null) out.push([b, hwSsen]);
+  return out;
+}
+
+/** 과제 줄 글자 (예: "과제(교재) O   ·   과제(부교재) △") */
+const hwLine = (entries: [string, number][], sep: string) =>
+  entries.map(([label, v]) => `과제(${label}) ${hwText(v)}`).join(sep);
+
+/**
+ * 항목 이름들이 나눠 쓸 폭. 다 들어가면 제 폭 그대로, 넘치면 짧은 이름은 제 폭(최대 반)을
+ * 쓰고 남은 폭을 긴 이름에 준다. (반마다 이름 길이가 달라 똑같이 나누면 공간이 남아도 잘린다)
+ */
+export function splitWidths(widths: number[], avail: number): number[] {
+  if (widths.reduce((a, w) => a + w, 0) <= avail || widths.length < 2) {
+    return widths.map((w) => Math.min(w, avail));
+  }
+  const half = avail / 2;
+  const [a, b] = widths;
+  if (a <= half) return [a, avail - a];
+  if (b <= half) return [avail - b, b];
+  return [half, half];
+}
 
 const scoreColor = (v: number | null) =>
   v == null ? T.muted : v >= 80 ? T.ok : v >= 60 ? T.primary : v >= 40 ? T.warn : T.bad;
@@ -223,12 +258,10 @@ function drawRound(
   ctx.fillText(cut(ctx, bits.join("   ·   "), w - 48), x + 24, y + 78);
 
   if (r.hwDone != null || r.hwSsen != null) {
-    const parts: string[] = [];
-    if (r.hwDone != null) parts.push(`과제(프린트) ${hwText(r.hwDone)}`);
-    if (r.hwSsen != null) parts.push(`과제(부교재) ${hwText(r.hwSsen)}`);
     ctx.fillStyle = T.sub;
     ctx.font = `19px ${FONT}`;
-    ctx.fillText(parts.join("   ·   "), x + 24, y + 110);
+    const line = hwLine(hwEntries(r.hwDone, r.hwSsen, r.hwLabels), "   ·   ");
+    ctx.fillText(cut(ctx, line, w - 48), x + 24, y + 110);
   }
 }
 
@@ -454,13 +487,11 @@ export function drawRoundCard(data: RoundCardData): string {
 
   // 과제
   if (r.hwDone != null || r.hwSsen != null) {
-    const parts: string[] = [];
-    if (r.hwDone != null) parts.push(`과제(프린트) ${hwText(r.hwDone)}`);
-    if (r.hwSsen != null) parts.push(`과제(부교재) ${hwText(r.hwSsen)}`);
     ctx.textAlign = "left";
     ctx.fillStyle = T.sub;
     ctx.font = `25px ${FONT}`;
-    ctx.fillText(parts.join("     "), pad + 6, distY + 324);
+    const line = hwLine(hwEntries(r.hwDone, r.hwSsen, r.hwLabels), "     ");
+    ctx.fillText(cut(ctx, line, W - pad * 2 - 12), pad + 6, distY + 324);
   }
 
   ctx.textAlign = "center";
@@ -545,6 +576,8 @@ export interface DetailCardData extends CardWho {
   /** 그날 과제 수행 (1=O, 0.5=△, 0=X, null=입력 없음) */
   hwDone?: number | null;
   hwSsen?: number | null;
+  /** 이 반의 과제 항목 이름 (없으면 교재/부교재) */
+  hwLabels?: HwLabels;
   maxScore: number;
   participants: number;
   myScore: number | null;
@@ -566,6 +599,21 @@ const cut = (ctx: CanvasRenderingContext2D, text: string, max: number) => {
   let t = text;
   while (t.length > 1 && ctx.measureText(t + "…").width > max) t = t.slice(0, -1);
   return t + "…";
+};
+
+/**
+ * 가운데를 줄여 max 안에 맞춘다 (예: "수학의…개념ON"). 같은 시리즈 교재처럼 앞부분이 같은
+ * 과제 이름도 끝부분이 남아 서로 구분된다.
+ */
+const cutMiddle = (ctx: CanvasRenderingContext2D, text: string, max: number) => {
+  if (ctx.measureText(text).width <= max) return text;
+  const chars = [...text];
+  for (let keep = chars.length - 1; keep >= 2; keep--) {
+    const head = Math.ceil(keep / 2);
+    const t = chars.slice(0, head).join("") + "…" + chars.slice(chars.length - (keep - head)).join("");
+    if (ctx.measureText(t).width <= max) return t;
+  }
+  return cut(ctx, text, max);
 };
 
 /** 글씨를 sizes 순서로 줄여 가며 max 안에 맞춰 쓴다. 가장 작은 크기로도 넘치면 잘라 쓴다. */
@@ -677,9 +725,7 @@ export function drawTestDetailCard(d: DetailCardData, opts?: CardOutput): string
   const pad = 32;
   const rows = d.questions.length;
   const headerH = 112;
-  const hwItems: [string, number][] = [];
-  if (d.hwDone != null) hwItems.push(["과제(프린트)", d.hwDone]);
-  if (d.hwSsen != null) hwItems.push(["과제(부교재)", d.hwSsen]);
+  const hwItems = hwEntries(d.hwDone, d.hwSsen, d.hwLabels);
 
   // 요약 + 점수 분포 (과제 줄이 있으면 조금 더 높게)
   const statH = 92;
@@ -840,11 +886,24 @@ export function drawTestDetailCard(d: DetailCardData, opts?: CardOutput): string
     ctx.font = `bold 23px ${FONT}`;
     ctx.fillText("과제 진행", statX + 24, y + 43);
     let hx = statX + 150;
-    for (const [label, v] of hwItems) {
+    // 제목이 이미 "과제 진행"이라 이름만 쓴다. 이름 길이가 반마다 달라, 이름들이 쓸 폭
+    // (칸마다 O/△/X 68px 제외)에 맞춰 글씨를 줄이고, 그래도 넘치면 폭을 나눠 자른다.
+    const avail = statX + statW - 20 - hx - hwItems.length * 68;
+    const sizes = [22, 19, 17];
+    const widthsAt = (px: number) => {
+      ctx.font = `${px}px ${FONT}`;
+      return hwItems.map(([label]) => ctx.measureText(label).width);
+    };
+    const px =
+      sizes.find((s) => widthsAt(s).reduce((a, w) => a + w, 0) <= avail) ??
+      sizes[sizes.length - 1];
+    const budgets = splitWidths(widthsAt(px), avail);
+    for (const [i, [label, v]] of hwItems.entries()) {
       ctx.fillStyle = T.sub;
-      ctx.font = `22px ${FONT}`;
-      ctx.fillText(label, hx, y + 43);
-      hx += ctx.measureText(label).width + 12;
+      ctx.font = `${px}px ${FONT}`;
+      const text = cutMiddle(ctx, label, budgets[i]);
+      ctx.fillText(text, hx, y + 43);
+      hx += ctx.measureText(text).width + 12;
       const color = v === 1 ? T.ok : v === 0.5 ? T.warn : T.bad;
       const soft = v === 1 ? T.okSoft : v === 0.5 ? T.warnSoft : T.badSoft;
       ctx.fillStyle = soft;

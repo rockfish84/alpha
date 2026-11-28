@@ -1,5 +1,5 @@
 // 회차별 테스트 분석 (점수 분포·문항별 정오답률·상위 30% 오답률) — 서버 전용.
-import { Session, TestConfig } from "./models";
+import { Session, Term, TestConfig } from "./models";
 import { isoDate } from "./date";
 import { listTestFiles } from "./files";
 import type {
@@ -27,6 +27,7 @@ import {
 import { classStats, rankAmong } from "./rank";
 import { serializeTestPaper, toAnswerMap, toExcludedList } from "./testpaper";
 import { normalizeRegions } from "./regions";
+import { hwLabelsFor, normalizeHwLabelsBySubject } from "./hw-labels";
 
 const TOP_GROUP_RATIO = 0.3; // 상위 30%
 const MIN_TOP_GROUP = 3; // 상위권 표본이 이보다 적으면 오답률을 내지 않는다
@@ -67,11 +68,13 @@ export async function buildTestAnalyses(
 ): Promise<TestAnalysis[]> {
   if (!subjects.length) return [];
 
-  const [configs, sessions, files] = await Promise.all([
+  const [configs, sessions, files, term] = await Promise.all([
     TestConfig.find({ term: termId, subject: { $in: subjects } }).lean(),
     Session.find({ term: termId, subject: { $in: subjects } }).lean(),
     listTestFiles({ termId }),
+    Term.findById(termId).select({ hwLabelsBySubject: 1 }).lean(),
   ]);
+  const hwLabelsBySubject = normalizeHwLabelsBySubject(term?.hwLabelsBySubject);
 
   const configByKey = new Map<string, any>();
   for (const c of configs) configByKey.set(`${isoDate(c.date)}|${c.subject}`, c);
@@ -344,6 +347,7 @@ export async function buildTestAnalyses(
         mine && (mine.submitted || mine.attnAdmin) ? String(mine.attendance ?? "") : "",
       myHwDone: mine?.hwDone ?? null,
       myHwSsen: mine?.hwSsen ?? null,
+      hwLabels: hwLabelsFor(hwLabelsBySubject, subject),
       myMarks: myGrade?.marks ?? {},
       detail: (config?.detail ?? "") as string,
       files: (filesByKey.get(key) ?? []).filter(() => published),

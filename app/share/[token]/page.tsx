@@ -209,6 +209,7 @@ export default function SharePage({ params }: { params: { token: string } }) {
             date: t.date,
             hwDone: t.myHwDone,
             hwSsen: t.myHwSsen,
+            hwLabels: t.hwLabels,
             maxScore: t.maxScore,
             participants: t.participants,
             myScore: t.myScore,

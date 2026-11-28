@@ -9,6 +9,7 @@ import {
   normalizeClinicDatesBySubject,
 } from "@/lib/clinic-dates";
 import { normalizeClosedSubjects } from "@/lib/subject-status";
+import { normalizeHwLabelsBySubject } from "@/lib/hw-labels";
 import { advanceGrade } from "@/lib/grade";
 
 export const dynamic = "force-dynamic";
@@ -43,6 +44,7 @@ export async function POST(req: Request) {
   let subjects: string[] = Array.isArray(body.subjects) ? body.subjects : [];
   let clinicDates = normalizeClinicDates(body.clinicDates);
   let rawClinicDatesBySubject: unknown = body.clinicDatesBySubject;
+  let rawHwLabelsBySubject: unknown = body.hwLabelsBySubject;
   let copyRoster = false;
   let source: any = null;
   if (copyFrom) {
@@ -52,6 +54,10 @@ export async function POST(req: Request) {
       if (!clinicDates.length) clinicDates = source.clinicDates ?? [];
       if (!Object.keys(normalizeClinicDatesBySubject(rawClinicDatesBySubject)).length) {
         rawClinicDatesBySubject = source.clinicDatesBySubject;
+      }
+      // 같은 반은 과제 항목 이름도 그대로 이어 쓴다.
+      if (rawHwLabelsBySubject === undefined) {
+        rawHwLabelsBySubject = source.hwLabelsBySubject;
       }
       copyRoster = body.copyRoster !== false; // 기본 명단도 복사
     }
@@ -79,6 +85,7 @@ export async function POST(req: Request) {
     clinicDatesBySubject,
     // 복사해 만든 학기라도 반은 모두 진행 상태로 시작한다.
     closedSubjects: normalizeClosedSubjects(body.closedSubjects, subjects),
+    hwLabelsBySubject: normalizeHwLabelsBySubject(rawHwLabelsBySubject, subjects),
     order,
     // 여름학기와 정규학기처럼 여러 학기를 동시에 운영할 수 있다.
     active: !!activate,

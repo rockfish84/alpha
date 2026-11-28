@@ -9,6 +9,7 @@ import {
   normalizeClinicDatesBySubject,
 } from "@/lib/clinic-dates";
 import { normalizeClosedSubjects } from "@/lib/subject-status";
+import { mergeHwLabelsBySubject } from "@/lib/hw-labels";
 
 export const dynamic = "force-dynamic";
 
@@ -81,6 +82,16 @@ export async function PATCH(
     term.closedSubjects = normalizeClosedSubjects(
       term.closedSubjects,
       term.subjects
+    );
+  }
+
+  // 반별 과제 항목 이름. 다른 필드와 달리 통째로 바꾸지 않고 보낸 반만 고친다
+  // (기본 이름으로 보내면 지운다). 여러 기기에서 서로 다른 반을 고쳐도 덮어쓰지 않는다.
+  // 반이 사라졌으면 그 반의 이름도 함께 정리한다.
+  if (body.hwLabelsBySubject !== undefined || Array.isArray(body.subjects)) {
+    term.set(
+      "hwLabelsBySubject",
+      mergeHwLabelsBySubject(term.hwLabelsBySubject, body.hwLabelsBySubject, term.subjects)
     );
   }
 

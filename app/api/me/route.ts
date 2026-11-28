@@ -32,6 +32,7 @@ async function termsForStudent(studentId: string) {
       clinicDates: st.clinicDates,
       clinicDatesBySubject: st.clinicDatesBySubject,
       closedSubjects: st.closedSubjects,
+      hwLabelsBySubject: st.hwLabelsBySubject,
       grade: (enr?.grade ?? "") as string,
       subjects: (enr?.subjects ?? []) as string[],
       schoolExamResults: st.schoolExamInput

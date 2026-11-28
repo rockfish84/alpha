@@ -19,6 +19,8 @@ const TermSchema = new Schema(
     clinicDatesBySubject: { type: Map, of: [String], default: {} },
     // 반별 유형(출제 단원) 표시 순서. 학생 화면의 "유형별 강약점 · 단원 순" 정렬에 쓴다.
     typeOrderBySubject: { type: Map, of: [String], default: {} },
+    // 반별 과제 항목 이름 [첫째 칸, 둘째 칸]. 키가 없는 반은 "교재 / 부교재" (lib/hw-labels.ts)
+    hwLabelsBySubject: { type: Map, of: [String], default: {} },
     // 학기 안에서 먼저 종료한 반. 종료된 반은 클리닉 현황·테스트/과제·학생 입력에서 숨긴다.
     closedSubjects: { type: [String], default: [] },
     // 학년도. 학기 사이에 학년을 몇 칸 올릴지 계산하는 기준이다.
@@ -105,8 +107,9 @@ const SessionSchema = new Schema(
     request: { type: String, default: "" },
 
     // 관리자 입력
-    hwDone: { type: Number, default: null }, // 과제(프린트) 1(O)/0.5(△)/0(X)/null
-    hwSsen: { type: Number, default: null }, // 과제(부교재) 1(O)/0.5(△)/0(X)/null
+    // 과제 두 칸. 칸 이름은 반마다 다르다 (Term.hwLabelsBySubject, 기본 교재/부교재)
+    hwDone: { type: Number, default: null }, // 과제 첫째 칸 1(O)/0.5(△)/0(X)/null
+    hwSsen: { type: Number, default: null }, // 과제 둘째 칸 1(O)/0.5(△)/0(X)/null
     testScore: { type: Number, default: null },
     testMaxOverride: { type: Number, default: null },
     testDetail: { type: String, default: "" },

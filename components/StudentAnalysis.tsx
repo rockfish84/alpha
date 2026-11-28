@@ -17,6 +17,7 @@ import { T, md } from "@/lib/constants";
 import { ANSWER_ALT_SEPARATOR, SCORE_BUCKETS } from "@/lib/grading";
 import { typeRank } from "@/lib/type-order";
 import { rankExcludedLabel } from "@/lib/rank";
+import { normalizeHwLabels, type HwLabels } from "@/lib/hw-labels";
 import {
   FILE_KIND_LABEL,
   bookmarkKey,
@@ -432,13 +433,16 @@ function FileLinks({ test }: { test: TestAnalysis }) {
 function HomeworkRow({
   hwDone,
   hwSsen,
+  hwLabels,
 }: {
   hwDone: number | null;
   hwSsen: number | null;
+  hwLabels?: HwLabels;
 }) {
+  const [labelA, labelB] = normalizeHwLabels(hwLabels);
   const items: [string, number][] = [];
-  if (hwDone != null) items.push(["과제(프린트)", hwDone]);
-  if (hwSsen != null) items.push(["과제(부교재)", hwSsen]);
+  if (hwDone != null) items.push([`과제(${labelA})`, hwDone]);
+  if (hwSsen != null) items.push([`과제(${labelB})`, hwSsen]);
   if (!items.length) return null;
 
   const mark = (v: number) => (v === 1 ? "O" : v === 0.5 ? "△" : "X");
@@ -449,9 +453,9 @@ function HomeworkRow({
     <Card style={{ padding: "12px 16px", marginTop: 10 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 14, flexWrap: "wrap" }}>
         <span style={{ fontSize: 12.5, fontWeight: 800, color: T.sub }}>과제 진행</span>
-        {items.map(([label, v]) => (
+        {items.map(([label, v], i) => (
           <span
-            key={label}
+            key={i}
             style={{ display: "inline-flex", alignItems: "center", gap: 7 }}
           >
             <span style={{ fontSize: 13.5, color: T.sub }}>{label}</span>
@@ -677,7 +681,11 @@ export function TestDetail({
             <Stat label="전체 평균" value={test.avg ?? "—"} unit="점" tone={T.sub} />
             <Stat label="최고점" value={test.best ?? "—"} unit="점" tone={T.ok} />
           </div>
-          <HomeworkRow hwDone={test.myHwDone} hwSsen={test.myHwSsen} />
+          <HomeworkRow
+            hwDone={test.myHwDone}
+            hwSsen={test.myHwSsen}
+            hwLabels={test.hwLabels}
+          />
         </div>
       </div>
 

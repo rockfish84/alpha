@@ -54,6 +54,14 @@ import {
 } from "@/lib/subject-status";
 import { isSchoolExamSubject } from "@/lib/school-exams";
 import {
+  DEFAULT_HW_LABELS,
+  HW_LABEL_MAX_LENGTH,
+  hwLabelsFor,
+  normalizeHwLabels,
+  sameHwLabels,
+  type HwLabels,
+} from "@/lib/hw-labels";
+import {
   Btn,
   Card,
   Pill,
@@ -421,7 +429,8 @@ function buildSmsText(
   name: string,
   dateIso: string,
   r: ClinicSession | undefined,
-  max: number
+  max: number,
+  hwLabels: HwLabels
 ) {
   const why =
     r?.testScore != null && r.rankExcluded && r.rankExcludedReason.trim()
@@ -429,7 +438,7 @@ function buildSmsText(
       : "";
   const test =
     r?.testScore != null ? `${r.testScore}/${r?.testMaxOverride ?? max}${why}` : "미응시";
-  return `[더브코 알파 클리닉]\n${name} 학생 · ${md(dateIso)}\n· 과제(프린트): ${hwLabel(r?.hwDone)}\n· 과제(부교재): ${hwLabel(r?.hwSsen)}\n· 테스트: ${test}`;
+  return `[더브코 알파 클리닉]\n${name} 학생 · ${md(dateIso)}\n· 과제(${hwLabels[0]}): ${hwLabel(r?.hwDone)}\n· 과제(${hwLabels[1]}): ${hwLabel(r?.hwSsen)}\n· 테스트: ${test}`;
 }
 
 function NotifyModal({
@@ -439,6 +448,7 @@ function NotifyModal({
   dateIso,
   subject,
   max,
+  hwLabels,
 }: {
   open: boolean;
   onClose: () => void;
@@ -446,6 +456,7 @@ function NotifyModal({
   dateIso: string;
   subject: string;
   max: number;
+  hwLabels: HwLabels;
 }) {
   const [testMode, setTestMode] = useState(true); // 기본: 테스트(내 번호)로 안전하게
   const [testNumber, setTestNumber] = useState("");
@@ -470,7 +481,7 @@ function NotifyModal({
     name: student.name,
     num: student.phone ?? "",
     valid: phoneOk(student.phone ?? ""),
-    text: buildSmsText(student.name, dateIso, r, max),
+    text: buildSmsText(student.name, dateIso, r, max, hwLabels),
   }));
   // 표에서 이미 체크한 학생들 = rows. 테스트 모드가 아니면 번호 유효한 학생만 실제 발송.
   const included = items.filter((it) => testMode || it.valid);
@@ -768,6 +779,72 @@ const BoardRow = React.memo(function BoardRow({
   );
 });
 
+/* 반별 과제 항목 이름 — 클리닉 현황에서 그 수업의 두 칸 이름을 바로 바꾼다 */
+function HwLabelsModal({
+  subject,
+  labels,
+  onClose,
+  onSave,
+}: {
+  subject: string;
+  labels: HwLabels;
+  onClose: () => void;
+  onSave: (subject: string, labels: HwLabels) => Promise<void>;
+}) {
+  const [draft, setDraft] = useState<HwLabels>(labels);
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState("");
+
+  const save = async () => {
+    setSaving(true);
+    setErr("");
+    try {
+      await onSave(subject, normalizeHwLabels(draft));
+      onClose();
+    } catch (e: any) {
+      setErr(e.message || "저장하지 못했습니다.");
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal open onClose={onClose} title={`${subject} · 과제 항목 이름`} width={460}>
+      <div style={{ display: "flex", gap: 10 }}>
+        {([0, 1] as const).map((i) => (
+          <div key={i} style={{ flex: 1 }}>
+            <Field label={i === 0 ? "첫째 칸" : "둘째 칸"}>
+              <input
+                style={inputBase}
+                value={draft[i]}
+                maxLength={HW_LABEL_MAX_LENGTH}
+                placeholder={DEFAULT_HW_LABELS[i]}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setDraft((p) => (i === 0 ? [v, p[1]] : [p[0], v]));
+                }}
+              />
+            </Field>
+          </div>
+        ))}
+      </div>
+      <div style={{ color: T.sub, fontSize: 12.5, marginBottom: 14, lineHeight: 1.6 }}>
+        이 수업의 채점표·성적 문자·성적 카드·학생/학부모 화면에 이 이름으로 표시됩니다.
+        비워 두면 기본 이름({DEFAULT_HW_LABELS.join(" / ")})을 씁니다. 이미 입력한 O/△/X
+        기록은 그대로 남습니다. 이름이 아주 길면 성적 카드 이미지에서는 줄여서(…) 보입니다.
+      </div>
+      {err && <div style={{ color: T.bad, fontSize: 13, marginBottom: 10 }}>{err}</div>}
+      <Btn
+        onClick={save}
+        disabled={saving}
+        style={{ width: "100%", justifyContent: "center" }}
+      >
+        <Save size={16} />
+        {saving ? "저장 중…" : "저장"}
+      </Btn>
+    </Modal>
+  );
+}
+
 /* ============================== BOARD ============================== */
 function AdminBoard({
   students,
@@ -779,10 +856,12 @@ function AdminBoard({
   clinicDatesBySubject,
   subjects,
   closedSubjects,
+  hwLabelsBySubject,
   onSetAdminFields,
   onSetTestMax,
   onSetTestDetail,
   onSetAdditionalMessage,
+  onSaveHwLabels,
   onEditing,
 }: {
   students: Student[];
@@ -794,6 +873,7 @@ function AdminBoard({
   clinicDatesBySubject?: Record<string, string[]>;
   subjects: string[];
   closedSubjects?: string[];
+  hwLabelsBySubject?: Record<string, string[]>;
   onSetAdminFields: (
     studentId: string,
     date: string,
@@ -807,6 +887,7 @@ function AdminBoard({
   ) => void;
   onSetTestDetail: (date: string, subject: string, str: string) => void;
   onSetAdditionalMessage: (date: string, subject: string, str: string) => void;
+  onSaveHwLabels: (subject: string, labels: HwLabels) => Promise<void>;
   onEditing: () => void;
 }) {
   // 종료된 반은 기본으로 숨긴다. 지난 기록 확인이 필요하면 토글로 다시 꺼낸다.
@@ -837,7 +918,14 @@ function AdminBoard({
   const [showAll, setShowAll] = useState(false);
   const [view, setView] = useState<ClinicSession | null>(null);
   const [notify, setNotify] = useState(false);
+  // 이름을 고칠 반 (창을 연 순간의 반으로 고정)
+  const [labelEdit, setLabelEdit] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set()); // 문자 발송 체크
+  // 이 수업의 과제 두 칸 이름 (기본 교재 / 부교재)
+  const hwLabels = useMemo(
+    () => hwLabelsFor(hwLabelsBySubject, subject),
+    [hwLabelsBySubject, subject]
+  );
 
   const toggleSelect = React.useCallback((id: string) => {
     setSelected((p) => {
@@ -1044,6 +1132,15 @@ function AdminBoard({
           </span>
         )}
         <Btn
+          variant="outline"
+          onClick={() => setLabelEdit(subject)}
+          disabled={!subject}
+          title="이 수업의 과제 칸 이름 바꾸기"
+        >
+          <Pencil size={15} />
+          과제 항목 이름
+        </Btn>
+        <Btn
           variant="soft"
           onClick={() => setNotify(true)}
           disabled={selected.size === 0}
@@ -1065,7 +1162,7 @@ function AdminBoard({
           >
             <thead>
               <tr style={{ background: "#F6F8FB" }}>
-                {["학생", "출석", "질문 문제", "프린트", "부교재", "테스트", "해결 문제", "비고", ""].map(
+                {["학생", "출석", "질문 문제", hwLabels[0], hwLabels[1], "테스트", "해결 문제", "비고", ""].map(
                   (h, i) => (
                     <th
                       key={i}
@@ -1171,7 +1268,17 @@ function AdminBoard({
         dateIso={date}
         subject={subject}
         max={max}
+        hwLabels={hwLabels}
       />
+
+      {labelEdit && (
+        <HwLabelsModal
+          subject={labelEdit}
+          labels={hwLabelsFor(hwLabelsBySubject, labelEdit)}
+          onClose={() => setLabelEdit(null)}
+          onSave={onSaveHwLabels}
+        />
+      )}
     </div>
   );
 }
@@ -1184,6 +1291,7 @@ type QuickCardProps = {
   date: string;
   subject: string;
   max: number;
+  hwLabels: HwLabels;
   onSetAdminFields: (
     studentId: string,
     date: string,
@@ -1198,6 +1306,7 @@ const QuickCard = React.memo(function QuickCard({
   date,
   subject,
   max,
+  hwLabels,
   onSetAdminFields,
   onEditing,
 }: QuickCardProps) {
@@ -1216,12 +1325,12 @@ const QuickCard = React.memo(function QuickCard({
       {/* 과제 · 테스트 (아랫줄) */}
       <div style={{ display: "flex", gap: 22, alignItems: "flex-end", flexWrap: "wrap" }}>
         <div>
-          <div style={{ ...lbl, marginBottom: 5 }}>과제(프린트)</div>
+          <div style={{ ...lbl, marginBottom: 5 }}>과제({hwLabels[0]})</div>
           <HwToggles value={r?.hwDone} onSet={(v) => patch({ hwDone: v })} />
         </div>
 
         <div>
-          <div style={{ ...lbl, marginBottom: 5 }}>과제(부교재)</div>
+          <div style={{ ...lbl, marginBottom: 5 }}>과제({hwLabels[1]})</div>
           <HwToggles value={r?.hwSsen} onSet={(v) => patch({ hwSsen: v })} />
         </div>
 
@@ -1249,6 +1358,7 @@ function AdminQuickGrade({
   clinicDatesBySubject,
   subjects,
   closedSubjects,
+  hwLabelsBySubject,
   onSetAdminFields,
   onSetTestMax,
   onEditing,
@@ -1260,6 +1370,7 @@ function AdminQuickGrade({
   clinicDatesBySubject?: Record<string, string[]>;
   subjects: string[];
   closedSubjects?: string[];
+  hwLabelsBySubject?: Record<string, string[]>;
   onSetAdminFields: (
     studentId: string,
     date: string,
@@ -1295,6 +1406,10 @@ function AdminQuickGrade({
   );
   const [date, setDate] = useState(() => restoreDate(subjectClinicDates));
   const [showAll, setShowAll] = useState(false);
+  const hwLabels = useMemo(
+    () => hwLabelsFor(hwLabelsBySubject, subject),
+    [hwLabelsBySubject, subject]
+  );
 
   // 선택이 바뀌면 저장 (새로고침 후 복원용)
   useEffect(() => {
@@ -1447,6 +1562,7 @@ function AdminQuickGrade({
           date={date}
           subject={subject}
           max={max}
+          hwLabels={hwLabels}
           onSetAdminFields={onSetAdminFields}
           onEditing={onEditing}
         />
@@ -3709,6 +3825,8 @@ type WeekBlock = {
   rankExcludedReason: string;
   hwDone: number | null;
   hwSsen: number | null;
+  /** 이 반의 과제 두 칸 이름 */
+  hwLabels: HwLabels;
 };
 
 // 한 학생의 (선택 날짜 × 수강 과목) 블록을 조건에 맞게 생성.
@@ -3716,7 +3834,8 @@ function buildStudentBlocks(
   student: Student,
   dates: string[],
   sessions: ClinicSession[],
-  additionalMessages: Record<string, string>
+  additionalMessages: Record<string, string>,
+  hwLabelsBySubject: Record<string, string[]> | undefined
 ): WeekBlock[] {
   const blocks: WeekBlock[] = [];
   for (const dateIso of [...dates].sort()) {
@@ -3740,6 +3859,7 @@ function buildStudentBlocks(
         rankExcludedReason: r.rankExcluded ? (r.rankExcludedReason ?? "").trim() : "",
         hwDone: r.hwDone, // 조건4: 과제만 있으면 과제만 (null 은 줄 생략)
         hwSsen: r.hwSsen,
+        hwLabels: hwLabelsFor(hwLabelsBySubject, subject),
       });
     }
   }
@@ -3793,6 +3913,7 @@ function buildCardData(
       rankExcludedReason: b.rankExcludedReason,
       hwDone: b.hwDone,
       hwSsen: b.hwSsen,
+      hwLabels: b.hwLabels,
     };
   });
 
@@ -3903,6 +4024,7 @@ function buildImageMessages(
           date: t.date,
           hwDone: t.myHwDone ?? r.hwDone,
           hwSsen: t.myHwSsen ?? r.hwSsen,
+          hwLabels: t.hwLabels ?? r.hwLabels,
           maxScore: t.maxScore,
           participants: t.participants,
           myScore: t.myScore,
@@ -3971,8 +4093,8 @@ function buildWeeklyText(blocks: WeekBlock[]): string {
         const why = b.rankExcluded && b.rankExcludedReason ? ` (${b.rankExcludedReason})` : "";
         lines.push(`퀴즈 점수 : ${b.testPct}점${why}`);
       }
-      if (b.hwDone != null) lines.push(`과제 (프린트) 진행률 : ${hwPct(b.hwDone)}%`);
-      if (b.hwSsen != null) lines.push(`과제 (부교재) 진행률 : ${hwPct(b.hwSsen)}%`);
+      if (b.hwDone != null) lines.push(`과제 (${b.hwLabels[0]}) 진행률 : ${hwPct(b.hwDone)}%`);
+      if (b.hwSsen != null) lines.push(`과제 (${b.hwLabels[1]}) 진행률 : ${hwPct(b.hwSsen)}%`);
       return lines.join("\n");
     })
     .join("\n\n");
@@ -3984,12 +4106,14 @@ function AdminWeekly({
   sessions,
   clinicDates,
   additionalMessages,
+  hwLabelsBySubject,
   termId,
 }: {
   students: Student[];
   sessions: ClinicSession[];
   clinicDates: string[];
   additionalMessages: Record<string, string>;
+  hwLabelsBySubject?: Record<string, string[]>;
   termId: string;
 }) {
   const [dates, setDates] = useState<Set<string>>(new Set());
@@ -4019,7 +4143,13 @@ function AdminWeekly({
   const items = students
     .filter((s) => s.status === "재원")
     .map((s) => {
-      const blocks = buildStudentBlocks(s, selDates, sessions, additionalMessages);
+      const blocks = buildStudentBlocks(
+        s,
+        selDates,
+        sessions,
+        additionalMessages,
+        hwLabelsBySubject
+      );
       return {
         id: s.id,
         name: s.name,
@@ -5109,7 +5239,13 @@ function AdminTerms({
   );
 }
 
-type SubjectRow = { subject: string; dates: string[]; closed: boolean };
+type SubjectRow = {
+  subject: string;
+  dates: string[];
+  closed: boolean;
+  /** 과제 두 칸 이름 (입력 중에는 빈 칸도 둔다 — 저장할 때 기본 이름으로 채운다) */
+  hwLabels: HwLabels;
+};
 
 /** 설정 폼 초기 행. 과목별 일정이 아직 없는 기존 학기는 학기 공통 날짜를 그대로 물려받는다. */
 function buildSubjectRows(term: TermInfo): SubjectRow[] {
@@ -5124,6 +5260,7 @@ function buildSubjectRows(term: TermInfo): SubjectRow[] {
       ...(bySubject[subject] ?? (hasSubjectDates ? [] : term.clinicDates)),
     ].sort(),
     closed: closed.has(subject),
+    hwLabels: hwLabelsFor(term.hwLabelsBySubject, subject),
   }));
 }
 
@@ -5151,6 +5288,8 @@ function TermSettingsForm({
   const [year, setYear] = useState(String(term.year ?? ""));
   // 반 목록 · 반별 클리닉 날짜 · 반별 진행/종료를 한 화면에서 관리한다.
   const [rows, setRows] = useState<SubjectRow[]>(() => buildSubjectRows(term));
+  // 창을 열 때의 과제 항목 이름. 저장할 때 여기서 바뀐 반만 보낸다.
+  const [initialHwLabels] = useState(() => term.hwLabelsBySubject ?? {});
   const [newSubject, setNewSubject] = useState("");
   const [dateDraft, setDateDraft] = useState<Record<string, string>>({});
   // 기간 + 요일로 한 번에 넣기 (클리닉은 보통 매주 같은 요일이라 하나씩 넣으면 번거롭다)
@@ -5162,6 +5301,15 @@ function TermSettingsForm({
   const patchRow = (subject: string, patch: Partial<SubjectRow>) =>
     setRows((p) =>
       p.map((r) => (r.subject === subject ? { ...r, ...patch } : r))
+    );
+
+  const setHwLabel = (subject: string, i: 0 | 1, v: string) =>
+    setRows((p) =>
+      p.map((r) => {
+        if (r.subject !== subject) return r;
+        const next: HwLabels = i === 0 ? [v, r.hwLabels[1]] : [r.hwLabels[0], v];
+        return { ...r, hwLabels: next };
+      })
     );
 
   const addDate = (row: SubjectRow) => {
@@ -5190,7 +5338,10 @@ function TermSettingsForm({
   const addSubject = () => {
     const s = newSubject.trim();
     if (!s || rows.some((r) => r.subject === s)) return;
-    setRows((p) => [...p, { subject: s, dates: [], closed: false }]);
+    setRows((p) => [
+      ...p,
+      { subject: s, dates: [], closed: false, hwLabels: [...DEFAULT_HW_LABELS] },
+    ]);
     setNewSubject("");
   };
 
@@ -5214,6 +5365,14 @@ function TermSettingsForm({
         subjects: rows.map((r) => r.subject),
         closedSubjects: rows.filter((r) => r.closed).map((r) => r.subject),
       };
+      // 과제 항목 이름은 이 창에서 바꾼 반만 보낸다 (서버가 저장된 값에 합친다 — 그사이
+      // 클리닉 현황에서 바꾼 다른 반 이름을 옛 값으로 덮어쓰지 않도록). 빠진 반은 서버가 정리한다.
+      const changedHwLabels = rows
+        .map((r) => [r.subject, normalizeHwLabels(r.hwLabels)] as const)
+        .filter(([subject, labels]) => !sameHwLabels(labels, hwLabelsFor(initialHwLabels, subject)));
+      if (changedHwLabels.length) {
+        patch.hwLabelsBySubject = Object.fromEntries(changedHwLabels);
+      }
       // 반이 하나도 없으면 학기 공통 날짜는 건드리지 않는다.
       if (rows.length) {
         patch.clinicDatesBySubject = Object.fromEntries(
@@ -5254,7 +5413,7 @@ function TermSettingsForm({
       </div>
 
       <Field
-        label={`반별 진행 상태 · 클리닉 날짜 (진행 ${openCnt} · 종료 ${
+        label={`반별 진행 상태 · 클리닉 날짜 · 과제 항목 (진행 ${openCnt} · 종료 ${
           rows.length - openCnt
         })`}
       >
@@ -5290,7 +5449,8 @@ function TermSettingsForm({
                       {row.closed ? "종료" : "진행중"}
                     </Pill>
                     <span style={{ color: T.muted, fontSize: 12.5, fontWeight: 600 }}>
-                      클리닉 {row.dates.length}일
+                      클리닉 {row.dates.length}일 · 과제{" "}
+                      {normalizeHwLabels(row.hwLabels).join(" / ")}
                     </span>
                   </span>
                 </summary>
@@ -5313,6 +5473,37 @@ function TermSettingsForm({
                   <Btn size="sm" variant="danger" onClick={() => removeSubject(row)}>
                     <Trash2 size={14} />반 삭제
                   </Btn>
+                </div>
+
+                {/* 과제 두 칸 이름 — 수업마다 다르다 (비우면 교재 / 부교재) */}
+                <div
+                  style={{
+                    display: "flex",
+                    gap: 6,
+                    alignItems: "center",
+                    flexWrap: "wrap",
+                    marginTop: 10,
+                  }}
+                >
+                  <span style={{ fontSize: 12.5, fontWeight: 700, color: T.sub }}>
+                    과제 항목 이름
+                  </span>
+                  {([0, 1] as const).map((i) => (
+                    <input
+                      key={i}
+                      style={{
+                        ...inputBase,
+                        flex: 1,
+                        minWidth: 110,
+                        padding: "7px 9px",
+                        fontSize: 13,
+                      }}
+                      value={row.hwLabels[i]}
+                      maxLength={HW_LABEL_MAX_LENGTH}
+                      placeholder={DEFAULT_HW_LABELS[i]}
+                      onChange={(e) => setHwLabel(row.subject, i, e.target.value)}
+                    />
+                  ))}
                 </div>
 
                 <div style={{ display: "flex", gap: 6, marginTop: 10 }}>
@@ -5861,6 +6052,15 @@ export function AdminPortal({ onLogout }: { onLogout: () => void }) {
       alert(e.message || "학기 수정 실패");
     }
   };
+  // 반별 과제 항목 이름 (클리닉 현황에서 바로 바꾼다). 이 반만 보내면 서버가 저장된 값에
+  // 합친다 — 다른 기기에서 바꾼 다른 반 이름을 덮어쓰지 않는다. 실패하면 창에 사유를 보여 준다.
+  const saveHwLabels = async (subject: string, labels: HwLabels) => {
+    if (!term) throw new Error("학기를 찾을 수 없습니다.");
+    await api.patch(`/api/admin/terms/${term.id}`, {
+      hwLabelsBySubject: { [subject]: labels },
+    });
+    await reloadTerms();
+  };
   const deleteTerm = async (id: string) => {
     try {
       await api.del(`/api/admin/terms/${id}`);
@@ -5965,10 +6165,12 @@ export function AdminPortal({ onLogout }: { onLogout: () => void }) {
                   clinicDatesBySubject={term?.clinicDatesBySubject}
                   subjects={subjects}
                   closedSubjects={term?.closedSubjects}
+                  hwLabelsBySubject={term?.hwLabelsBySubject}
                   onSetAdminFields={setAdminFields}
                   onSetTestMax={setTestMaxFor}
                   onSetTestDetail={setTestDetailFor}
                   onSetAdditionalMessage={setAdditionalMessageFor}
+                  onSaveHwLabels={saveHwLabels}
                   onEditing={markEditing}
                 />
               )}
@@ -5982,6 +6184,7 @@ export function AdminPortal({ onLogout }: { onLogout: () => void }) {
                   clinicDatesBySubject={term?.clinicDatesBySubject}
                   subjects={subjects}
                   closedSubjects={term?.closedSubjects}
+                  hwLabelsBySubject={term?.hwLabelsBySubject}
                   onSetAdminFields={setAdminFields}
                   onSetTestMax={setTestMaxFor}
                   onEditing={markEditing}
@@ -6009,6 +6212,7 @@ export function AdminPortal({ onLogout }: { onLogout: () => void }) {
                   sessions={sessions}
                   clinicDates={clinicDates}
                   additionalMessages={additionalMessages}
+                  hwLabelsBySubject={term?.hwLabelsBySubject}
                 />
               )}
               {tab === "students" && term && (

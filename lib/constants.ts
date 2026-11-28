@@ -108,6 +108,7 @@ export interface TermInfo {
   subjects: string[];
   closedSubjects?: string[]; // 종료 처리된 반 (학기는 진행중이어도 이 반만 종료)
   typeOrderBySubject?: Record<string, string[]>; // 반별 유형(출제 단원) 순서
+  hwLabelsBySubject?: Record<string, string[]>; // 반별 과제 항목 이름 (없으면 교재/부교재)
   grade?: string; // 학생 포털: 이 학기 내 학년
   startDate?: string;
   endDate?: string;
@@ -133,8 +134,8 @@ export interface ClinicSession {
   qTypes: string[];
   qTypesEtc: string;
   request: string;
-  hwDone: number | null; // 과제(프린트) 1(O) / 0.5(△) / 0(X) / null(미입력)
-  hwSsen: number | null; // 과제(부교재) 1(O) / 0.5(△) / 0(X) / null(미입력)
+  hwDone: number | null; // 과제 첫째 칸 1(O) / 0.5(△) / 0(X) / null(미입력)
+  hwSsen: number | null; // 과제 둘째 칸 1(O) / 0.5(△) / 0(X) / null(미입력)
   testScore: number | null;
   testMaxOverride: number | null; // 이 학생만 다른 만점 (없으면 반 기본값)
   testDetail: string; // 테스트 문항 (예: 3,6,9번)

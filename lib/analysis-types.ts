@@ -103,6 +103,8 @@ export interface TestAnalysis {
   /** 그날 과제 수행 (1=O, 0.5=△, 0=X, null=입력 없음) */
   myHwDone: number | null;
   myHwSsen: number | null;
+  /** 이 반의 과제 항목 이름 [myHwDone 칸, myHwSsen 칸] (없으면 교재/부교재) */
+  hwLabels?: [string, string];
   myMarks: Record<number, MarkSymbol>;
   detail: string;
   files: FileMeta[];

@@ -2,6 +2,7 @@ import { Term } from "./models";
 import { normalizeClinicDatesBySubject } from "./clinic-dates";
 import { normalizeClosedSubjects } from "./subject-status";
 import { normalizeTypeOrder } from "./type-order";
+import { normalizeHwLabelsBySubject } from "./hw-labels";
 
 /** 진행 중인 학기 중 가장 최신 학기 (없으면 전체에서 가장 최신). */
 export async function getActiveTerm() {
@@ -39,6 +40,10 @@ export function serializeTerm(t: any) {
       (t.subjects ?? []) as string[]
     ),
     typeOrderBySubject: normalizeTypeOrder(t.typeOrderBySubject, (t.subjects ?? []) as string[]),
+    hwLabelsBySubject: normalizeHwLabelsBySubject(
+      t.hwLabelsBySubject,
+      (t.subjects ?? []) as string[]
+    ),
     closedSubjects: normalizeClosedSubjects(
       t.closedSubjects,
       (t.subjects ?? []) as string[]

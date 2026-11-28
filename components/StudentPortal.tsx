@@ -39,6 +39,7 @@ import {
 import { api } from "@/lib/api";
 import { getClinicDatesForSubject } from "@/lib/clinic-dates";
 import { openSubjects } from "@/lib/subject-status";
+import { hwLabelsFor, type HwLabels } from "@/lib/hw-labels";
 import {
   SCHOOL_EXAM_SUBJECTS,
   SCHOOL_EXAM_GRADE_MAX_LENGTH,
@@ -254,11 +255,13 @@ function StudentHistory({
   subject,
   setSubject,
   subjects,
+  hwLabels,
 }: {
   mine: ClinicSession[];
   subject: string;
   setSubject: (s: string) => void;
   subjects: string[];
+  hwLabels: HwLabels;
 }) {
   const rows = useMemo(
     () =>
@@ -285,10 +288,10 @@ function StudentHistory({
           >
             <thead>
               <tr style={{ background: "#F6F8FB" }}>
-                {["날짜", "질문 문제", "해결 문제", "프린트", "부교재", "테스트"].map(
+                {["날짜", "질문 문제", "해결 문제", hwLabels[0], hwLabels[1], "테스트"].map(
                   (h, i) => (
                     <th
-                      key={h}
+                      key={i}
                       style={{
                         textAlign: i < 2 ? "left" : "center",
                         padding: "12px 14px",
@@ -400,7 +403,7 @@ function StudentStats({
   // 과목별 통계 (다른 과목이 섞이지 않도록 선택 과목만 집계)
   const stats = useMemo(() => {
     const rows = mine.filter((x) => x.subject === subject);
-    // 과제는 프린트+쎈 둘 다 합산
+    // 과제는 두 칸(반마다 이름이 다르다) 모두 합산
     const hwVals = rows
       .flatMap((x) => [x.hwDone, x.hwSsen])
       .filter((v): v is number => v != null);
@@ -1365,6 +1368,7 @@ export function StudentPortal({
               subject={subject}
               setSubject={setSubject}
               subjects={subjects}
+              hwLabels={hwLabelsFor(term?.hwLabelsBySubject, subject)}
             />
           )}
           {tab === "stats" && (
