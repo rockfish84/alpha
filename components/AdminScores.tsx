@@ -2129,18 +2129,9 @@ export function AdminScores({
   const toggleCommonExcluded = useCallback(
     async (label: string) => {
       const prev = commonRef.current;
-      const on = !prev.includes(label);
-      if (
-        on &&
-        !confirm(
-          `${label}번을 모든 학생이 안 푸는 문항으로 막을까요?\n\n` +
-            "모든 학생의 만점에서 빠지고 바로 다시 채점됩니다.\n" +
-            "입력해 둔 답은 지워지지 않아서, 다시 풀면 그대로 채점됩니다."
-        )
-      ) {
-        return;
-      }
-      const next = on ? [...prev, label] : prev.filter((l) => l !== label);
+      const next = prev.includes(label)
+        ? prev.filter((l) => l !== label)
+        : [...prev, label];
       setCommonExcluded(next);
       try {
         const d = await api.patch("/api/admin/testpaper", {
