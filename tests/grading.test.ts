@@ -380,3 +380,17 @@ test("반 전체 제외 + 학생별 제외를 합쳐 채점한다 (겹치면 한
   assert.equal(graded.marks[5], "/");
   assert.equal(graded.marks[4], "/");
 });
+
+test("전원 제외 문항이라도 그 학생이 푼 문항(included)은 채점에 넣는다", () => {
+  assert.deepEqual(withCommonExcluded(["2", "5"], [], ["2"]), ["5"]);
+  assert.deepEqual(withCommonExcluded(["2"], ["4"], ["2"]), ["4"]);
+  // 공통 제외가 아닌 문항을 included 에 넣어도 아무 영향 없다
+  assert.deepEqual(withCommonExcluded([], ["4"], ["7"]), ["4"]);
+
+  const questions = buildQuestions(4).map((x) => ({ ...x, answer: "1" }));
+  const answers = { "1": "1", "2": "1", "3": "1", "4": "틀린답" };
+  // 2번 전원 제외 → 3문항 기준 (2/3)
+  assert.equal(gradeAnswers(questions, answers, withCommonExcluded(["2"], [])).score, 66.67);
+  // 이 학생은 2번을 풀었음 → 4문항 기준 (3/4)
+  assert.equal(gradeAnswers(questions, answers, withCommonExcluded(["2"], [], ["2"])).score, 75);
+});

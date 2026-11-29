@@ -76,6 +76,8 @@ interface RosterRow {
   attended: boolean;
   answers: AnswerMap;
   excluded?: string[];
+  /** 전원 제외 문항 중 이 학생은 푼 문항 */
+  included?: string[];
   score: number | null;
   pct: number | null;
   manualScore: number | null;
@@ -1465,9 +1467,11 @@ function AnswerGrid({
   answers,
   excluded,
   commonExcluded,
+  included,
   setAnswer,
   toggleExcluded,
   toggleCommonExcluded,
+  toggleIncluded,
   rankEx,
   setRankEx,
   autoAdvance,
@@ -1478,9 +1482,12 @@ function AnswerGrid({
   excluded: Record<string, string[]>;
   /** 반 전체가 안 푸는 문항 (모든 학생 칸이 막힌다) */
   commonExcluded: string[];
+  /** 전원 제외 문항 중 그 학생은 푼 문항 (그 학생 칸만 열린다) */
+  included: Record<string, string[]>;
   setAnswer: (studentId: string, label: string, value: string) => void;
   toggleExcluded: (studentId: string, label: string) => void;
   toggleCommonExcluded: (label: string) => void;
+  toggleIncluded: (studentId: string, label: string) => void;
   rankEx: Record<string, RankEx>;
   setRankEx: (studentId: string, change: Partial<RankEx>) => void;
   autoAdvance: boolean;
@@ -1515,12 +1522,14 @@ function AnswerGrid({
   const isCommonOff = (col: number) =>
     !!questions[col] && commonSet.has(questionLabel(questions[col]));
 
-  /** 막아 둔 칸인지 (반 전체 제외 또는 그 학생만 안 푸는 문항) */
-  const isOff = (row: number, col: number) =>
-    !!roster[row] &&
-    !!questions[col] &&
-    (isCommonOff(col) ||
-      (excluded[roster[row].studentId] ?? []).includes(questionLabel(questions[col])));
+  /** 막아 둔 칸인지 (반 전체 제외인데 그 학생이 안 푼 문항, 또는 그 학생만 안 푸는 문항) */
+  const isOff = (row: number, col: number) => {
+    if (!roster[row] || !questions[col]) return false;
+    const id = roster[row].studentId;
+    const label = questionLabel(questions[col]);
+    if (isCommonOff(col) && !(included[id] ?? []).includes(label)) return true;
+    return (excluded[id] ?? []).includes(label);
+  };
 
   /**
    * 막아 둔 칸은 건너뛰며 한 방향으로 이동한다.
@@ -1568,12 +1577,22 @@ function AnswerGrid({
       }
       return;
     }
-    // Ctrl/⌘ + \ : 이 학생이 안 푸는 문항으로 표시 / 해제 (미제출과 다르다)
+    // Ctrl/⌘ + \ : 이 학생이 안 푸는 문항으로 표시 / 해제 (미제출과 다르다).
+    // 전원 제외한 문항에서는 반대로 그 문항을 푼 학생 칸만 열고 닫는다.
     if (mod && (e.key === "\\" || e.code === "Backslash" || e.key === "₩")) {
       e.preventDefault();
-      // 반 전체가 막힌 문항은 위의 "전원 제외" 칸에서만 푼다
-      if (isCommonOff(col)) return;
-      toggleExcluded(roster[row].studentId, questionLabel(questions[col]));
+      const id = roster[row].studentId;
+      const label = questionLabel(questions[col]);
+      if (isCommonOff(col)) {
+        const opening = !(included[id] ?? []).includes(label);
+        toggleIncluded(id, label);
+        // 열면 그 칸에 바로 답을 넣고, 다시 막으면 다음 문항으로 넘어간다
+        requestAnimationFrame(() =>
+          opening ? focusCell(row, col) : moveFocus(row, col, 0, 1)
+        );
+        return;
+      }
+      toggleExcluded(id, label);
       // 표시하고 나면 바로 다음 문항으로 넘어간다 (연달아 표시하기 쉽게)
       requestAnimationFrame(() => moveFocus(row, col, 0, 1));
       return;
@@ -1697,7 +1716,12 @@ function AnswerGrid({
           {roster.map((stu, row) => {
             const mine = answers[stu.studentId] ?? {};
             const skip = excluded[stu.studentId] ?? [];
-            const graded = gradeAnswers(questions, mine, withCommonExcluded(commonExcluded, skip));
+            const takes = included[stu.studentId] ?? [];
+            const graded = gradeAnswers(
+              questions,
+              mine,
+              withCommonExcluded(commonExcluded, skip, takes)
+            );
             const answered = Object.values(mine).some((v) => v.trim() !== "");
             const ex = rankEx[stu.studentId] ?? NO_RANK_EX;
             return (
@@ -1733,7 +1757,9 @@ function AnswerGrid({
                 </td>
                 {questions.map((q, col) => {
                   const label = questionLabel(q);
-                  const commonOff = commonSet.has(label);
+                  // 전원 제외 열이어도 그 학생이 푼 문항이면 열어 둔다
+                  const commonCol = commonSet.has(label);
+                  const commonOff = commonCol && !takes.includes(label);
                   const off = commonOff || skip.includes(label);
                   const value = mine[label] ?? "";
                   const filled = !off && value.trim() !== "";
@@ -1762,9 +1788,11 @@ function AnswerGrid({
                         }}
                         title={
                           commonOff
-                            ? "모든 학생이 안 푸는 문항 (위의 전원 제외 체크를 풀면 해제) · 만점에서 빠집니다"
+                            ? "모든 학생이 안 푸는 문항 · 이 학생이 풀었으면 Ctrl+\\ 로 이 칸만 열기"
                             : off
                             ? "이 학생은 안 푸는 문항 (Ctrl+\\ 로 해제) · 만점에서 빠집니다"
+                            : commonCol
+                            ? `전원 제외 문항이지만 이 학생은 풂 (Ctrl+\\ 로 다시 막기)${value ? ` · ${value}` : ""}`
                             : value
                         }
                         style={{
@@ -1774,7 +1802,9 @@ function AnswerGrid({
                           background: off
                             ? "#EEF1F6"
                             : !filled
-                            ? "#fff"
+                            ? commonCol
+                              ? T.primarySoft
+                              : "#fff"
                             : correct
                             ? T.okSoft
                             : T.badSoft,
@@ -1930,6 +1960,8 @@ export function AdminScores({
   const [answers, setAnswers] = useState<Record<string, AnswerMap>>({});
   // 학생별 "안 푸는 문항" (미제출과 다르다 → 만점에서 빠진다)
   const [excluded, setExcluded] = useState<Record<string, string[]>>({});
+  // 전원 제외 문항 중 그 학생은 푼 문항 (Ctrl+\ 로 그 학생 칸만 연다)
+  const [included, setIncluded] = useState<Record<string, string[]>>({});
   // 반 전체가 안 푸는 문항 (회차 설정에 저장 — 모든 학생 칸이 막힌다)
   const [commonExcluded, setCommonExcludedState] = useState<string[]>([]);
   const commonRef = useRef(commonExcluded);
@@ -1968,10 +2000,12 @@ export function AdminScores({
         setRoster(d.roster ?? []);
         const map: Record<string, AnswerMap> = {};
         const skips: Record<string, string[]> = {};
+        const takes: Record<string, string[]> = {};
         const ranks: Record<string, RankEx> = {};
         for (const r of d.roster ?? []) {
           map[r.studentId] = { ...r.answers };
           skips[r.studentId] = [...(r.excluded ?? [])];
+          takes[r.studentId] = [...(r.included ?? [])];
           ranks[r.studentId] = {
             on: !!r.rankExcluded,
             reason: r.rankExcludedReason ?? "",
@@ -1979,6 +2013,7 @@ export function AdminScores({
         }
         setAnswers(map);
         setExcluded(skips);
+        setIncluded(takes);
         setRankExMap(ranks);
         if (!silent) {
           setQuestions(
@@ -2045,6 +2080,8 @@ export function AdminScores({
   answersRef.current = answers;
   const excludedRef = useRef(excluded);
   excludedRef.current = excluded;
+  const includedRef = useRef(included);
+  includedRef.current = included;
 
   const flushStudent = useCallback(
     async (studentId: string) => {
@@ -2056,6 +2093,7 @@ export function AdminScores({
           studentId,
           answers: answersRef.current[studentId] ?? {},
           excluded: excludedRef.current[studentId] ?? [],
+          included: includedRef.current[studentId] ?? [],
         });
         setRoster((prev) =>
           prev.map((r) =>
@@ -2116,6 +2154,27 @@ export function AdminScores({
         const next = { ...mine };
         delete next[label];
         return { ...prev, [studentId]: next };
+      });
+      queueSave(studentId);
+    },
+    [queueSave]
+  );
+
+  /**
+   * 전원 제외 문항을 이 학생만 열기 / 다시 막기 (그 문항을 푼 학생). 그 학생만 안 푸는
+   * 표시가 같은 문항에 남아 있으면 지운다 — 열었는데 계속 막혀 보이지 않도록.
+   */
+  const toggleIncluded = useCallback(
+    (studentId: string, label: string) => {
+      setIncluded((prev) => {
+        const cur = prev[studentId] ?? [];
+        const next = cur.includes(label) ? cur.filter((l) => l !== label) : [...cur, label];
+        return { ...prev, [studentId]: next };
+      });
+      setExcluded((prev) => {
+        const cur = prev[studentId] ?? [];
+        if (!cur.includes(label)) return prev;
+        return { ...prev, [studentId]: cur.filter((l) => l !== label) };
       });
       queueSave(studentId);
     },
@@ -2218,7 +2277,11 @@ export function AdminScores({
         pct: gradeAnswers(
           questions,
           mine,
-          withCommonExcluded(commonExcluded, excluded[r.studentId] ?? [])
+          withCommonExcluded(
+            commonExcluded,
+            excluded[r.studentId] ?? [],
+            included[r.studentId] ?? []
+          )
         ).pct,
         excluded: !!rankEx[r.studentId]?.on,
       });
@@ -2231,7 +2294,7 @@ export function AdminScores({
       best: stats.best,
       rankExcluded: entries.filter((e) => e.excluded).length,
     };
-  }, [visibleRoster, answers, excluded, commonExcluded, questions, rankEx]);
+  }, [visibleRoster, answers, excluded, commonExcluded, included, questions, rankEx]);
 
   const hasKey = (paper?.questions.length ?? 0) > 0;
 
@@ -2473,8 +2536,9 @@ export function AdminScores({
                   </div>
                   <div style={{ marginTop: 2 }}>
                     <b>모든 학생이 안 푸는 문항</b>은 문항 번호 아래 <b>전원 제외</b>를 체크하면 그 열이
-                    한 번에 막히고 전원 다시 채점됩니다. 학생 화면의 문항 분석에도 나오지 않습니다.
-                    입력해 둔 답은 남아 있어서, 체크를 풀면 그대로 채점됩니다.
+                    한 번에 막히고 전원 다시 채점됩니다. 그 문항을 <b>푼 학생</b>만 막힌 칸을 클릭하고
+                    Ctrl+\ 를 누르면 그 학생 칸이 열려 채점에 들어갑니다 (다시 누르면 막힘). 입력해 둔
+                    답은 남아 있어서, 체크를 풀면 그대로 채점됩니다.
                   </div>
                   <div style={{ marginTop: 2 }}>
                     <b>순위 제외</b>를 체크하면 그 학생은 성적 문자는 그대로 받고 등수와 반 평균·최고점에서
@@ -2488,9 +2552,11 @@ export function AdminScores({
                   answers={answers}
                   excluded={excluded}
                   commonExcluded={commonExcluded}
+                  included={included}
                   setAnswer={setAnswer}
                   toggleExcluded={toggleExcluded}
                   toggleCommonExcluded={toggleCommonExcluded}
+                  toggleIncluded={toggleIncluded}
                   rankEx={rankEx}
                   setRankEx={setRankEx}
                   autoAdvance={autoAdvance}

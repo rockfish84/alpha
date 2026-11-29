@@ -551,15 +551,18 @@ export function normalizeExcluded(
 }
 
 /**
- * 그 학생이 실제로 안 푸는 문항 = 반 전체 제외(회차 공통) + 그 학생만 제외.
- * 학생별 목록은 따로 저장해 두므로, 공통 제외를 풀면 학생별 표시는 그대로 돌아온다.
+ * 그 학생이 실제로 안 푸는 문항 = 반 전체 제외(회차 공통) 중 그 학생이 푼 문항(`included`)을
+ * 뺀 것 + 그 학생만 제외. 학생별 목록은 따로 저장해 두므로, 공통 제외를 풀면 학생별 표시는
+ * 그대로 돌아온다.
  */
 export function withCommonExcluded(
   common: readonly string[] | null | undefined,
-  own: readonly string[] | null | undefined
+  own: readonly string[] | null | undefined,
+  included?: readonly string[] | null
 ): string[] {
   if (!common?.length) return [...(own ?? [])];
-  return [...new Set([...common, ...(own ?? [])])];
+  const takes = new Set(included ?? []);
+  return [...new Set([...common.filter((l) => !takes.has(l)), ...(own ?? [])])];
 }
 
 /** 학생 답안 Map 정규화 (문항 키에 해당하는 값만, 길이 제한). */

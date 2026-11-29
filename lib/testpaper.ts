@@ -114,7 +114,11 @@ export async function regradeTest(
     const { score } = gradeAnswers(
       questions,
       answers,
-      withCommonExcluded(commonExcluded, toExcludedList((d as any).testExcluded))
+      withCommonExcluded(
+        commonExcluded,
+        toExcludedList((d as any).testExcluded),
+        toExcludedList((d as any).testIncluded)
+      )
     );
     ops.push({
       updateOne: {
@@ -135,8 +139,9 @@ export async function regradeTest(
 }
 
 /**
- * 한 학생의 답안을 저장하고 즉시 채점한다. `excluded` 는 그 학생만 안 푸는 문항으로 그대로
- * 저장하고, 채점할 때는 반 전체 제외 문항(`commonExcluded`)과 합친다.
+ * 한 학생의 답안을 저장하고 즉시 채점한다. `excluded`(그 학생만 안 푸는 문항)와
+ * `included`(반 전체 제외 문항 중 그 학생은 푼 문항)는 그대로 저장하고, 채점할 때는
+ * 반 전체 제외 문항(`commonExcluded`)과 합친다.
  */
 export async function saveAndGrade(
   termId: string,
@@ -146,14 +151,20 @@ export async function saveAndGrade(
   answers: AnswerMap,
   questions: TestQuestion[],
   excluded: string[] = [],
-  commonExcluded: string[] = []
+  commonExcluded: string[] = [],
+  included: string[] = []
 ) {
-  const result = gradeAnswers(questions, answers, withCommonExcluded(commonExcluded, excluded));
+  const result = gradeAnswers(
+    questions,
+    answers,
+    withCommonExcluded(commonExcluded, excluded, included)
+  );
   const hasAnswers = Object.keys(answers).length > 0;
   const set: Record<string, any> = hasAnswers
     ? {
         testAnswers: answers,
         testExcluded: excluded,
+        testIncluded: included,
         testScore: result.score,
         testAuto: true,
         testScale100: true,
@@ -163,6 +174,7 @@ export async function saveAndGrade(
       {
         testAnswers: {},
         testExcluded: excluded,
+        testIncluded: included,
         testScore: null,
         testAuto: false,
         testScale100: false,

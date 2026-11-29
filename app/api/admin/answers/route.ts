@@ -60,8 +60,10 @@ export async function PUT(req: Request) {
   }
 
   const answers = normalizeAnswerMap(body.answers, questions);
-  // 그 학생만 안 푸는 문항. 반 전체 제외 문항은 회차 설정에서 읽어 채점할 때만 합친다.
+  // 그 학생만 안 푸는 문항 / 반 전체 제외 문항 중 그 학생은 푼 문항.
+  // 반 전체 제외 문항은 회차 설정에서 읽어 채점할 때만 합친다.
   const excluded = normalizeExcluded(body.excluded, questions);
+  const included = normalizeExcluded(body.included, questions);
   const result = await saveAndGrade(
     String(term._id),
     String(studentId),
@@ -70,13 +72,15 @@ export async function PUT(req: Request) {
     answers,
     questions,
     excluded,
-    normalizeExcluded(config?.excludedQuestions, questions)
+    normalizeExcluded(config?.excludedQuestions, questions),
+    included
   );
 
   return NextResponse.json({
     studentId: String(studentId),
     answers,
     excluded,
+    included,
     score: Object.keys(answers).length ? result.score : null,
     pct: Object.keys(answers).length ? result.pct : null,
     max: result.max,

@@ -78,12 +78,14 @@ export async function GET(req: Request) {
       if (!stu) return null;
       const doc = sessionByStudent[String(e.student)];
       const answers = toAnswerMap(doc?.testAnswers);
-      // excluded 는 그 학생만 안 푸는 문항. 채점은 반 전체 제외 문항과 합쳐서 한다.
+      // excluded 는 그 학생만 안 푸는 문항, included 는 반 전체 제외 문항 중 그 학생은 푼 문항.
+      // 채점은 반 전체 제외 문항과 합쳐서 한다.
       const excluded = toExcludedList(doc?.testExcluded);
+      const included = toExcludedList(doc?.testIncluded);
       const graded = gradeAnswers(
         paper.questions,
         answers,
-        withCommonExcluded(paper.excludedQuestions, excluded)
+        withCommonExcluded(paper.excludedQuestions, excluded, included)
       );
       return {
         studentId: String(stu._id),
@@ -94,6 +96,7 @@ export async function GET(req: Request) {
         attended: !!doc && (doc.submitted || doc.attnAdmin),
         answers,
         excluded,
+        included,
         score: Object.keys(answers).length ? graded.score : null,
         pct: Object.keys(answers).length ? graded.pct : null,
         manualScore: (doc?.testScore ?? null) as number | null,

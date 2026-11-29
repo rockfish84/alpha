@@ -50,6 +50,7 @@ type SessionLike = {
   testMaxOverride?: number | null;
   testAnswers?: unknown;
   testExcluded?: unknown;
+  testIncluded?: unknown;
   rankExcluded?: boolean;
   rankExcludedReason?: string;
 };
@@ -125,7 +126,13 @@ export async function buildTestAnalyses(
     const scored: Scored[] = [];
     for (const row of rows) {
       const answers = toAnswerMap(row.testAnswers);
-      const skip = new Set(withCommonExcluded(commonExcluded, toExcludedList(row.testExcluded)));
+      const skip = new Set(
+        withCommonExcluded(
+          commonExcluded,
+          toExcludedList(row.testExcluded),
+          toExcludedList(row.testIncluded)
+        )
+      );
       if (hasKey && Object.keys(answers).length) {
         const g = gradeAnswers(questions, answers, [...skip]);
         scored.push({ row, score: g.score, pct: g.pct, answers, skip });
@@ -180,10 +187,11 @@ export async function buildTestAnalyses(
       });
       for (const q of gradable) {
         const label = questionLabel(q);
-        // 아무도 안 푼 문항은 정답률이 0%로 보이고 오답률 순위 맨 위에 오르므로 아예 뺀다.
-        if (commonExcluded.includes(label)) continue;
         // 이 문항을 푼 학생만으로 정답률·답안 분포를 낸다.
         const takers = scored.filter((s) => !s.skip.has(label));
+        // 반 전체가 안 푼 문항(푼 학생도 없음)은 정답률이 0%로 보이고 오답률 순위 맨 위에
+        // 오르므로 아예 뺀다. 일부 학생이 풀었으면 그 학생들 기준으로 그대로 낸다.
+        if (commonExcluded.includes(label) && !takers.length) continue;
         let correct = 0;
         const choiceCount = new Map<string, number>();
         // 같은 답이라도 표기가 다를 수 있어(0≤a / 0<=a) 비교는 정규화 값으로 하고,
