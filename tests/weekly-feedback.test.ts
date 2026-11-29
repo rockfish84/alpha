@@ -45,3 +45,29 @@ test("여러 반에 적었으면 반 이름도 붙인다", () => {
     `추가 피드백 :\n11/21 ${A} 집중을 잘했습니다.\n11/21 ${B} 질문을 많이 했습니다.`
   );
 });
+
+test("추가 피드백을 끈 회차는 내용만 그대로", () => {
+  assert.equal(
+    weeklyFeedbackText([
+      { dateIso: "2026-11-22", subject: A, note: "다음 주 토요일은 보강입니다.", plain: true },
+    ]),
+    "다음 주 토요일은 보강입니다."
+  );
+  assert.equal(
+    weeklyFeedbackText([
+      { dateIso: "2026-11-21", subject: A, note: "보강 안내 1", plain: true },
+      { dateIso: "2026-11-22", subject: A, note: "보강 안내 2", plain: true },
+    ]),
+    "보강 안내 1\n보강 안내 2"
+  );
+});
+
+test("섞여 있으면 추가 피드백 먼저, 그 아래 문단에 내용만 보낼 글", () => {
+  assert.equal(
+    weeklyFeedbackText([
+      { dateIso: "2026-11-21", subject: A, note: "다음 주 보강입니다.", plain: true },
+      { dateIso: "2026-11-22", subject: A, note: "집중을 잘했습니다." },
+    ]),
+    "추가 피드백 : 집중을 잘했습니다.\n\n다음 주 보강입니다."
+  );
+});

@@ -77,6 +77,7 @@ export function serializeSession(
     rankExcludedReason: (doc.rankExcludedReason ?? "") as string,
     solved: (doc.solved ?? "") as string,
     adminNote: (doc.adminNote ?? "") as string,
+    adminNotePlain: !!doc.adminNotePlain,
     // 유효 만점: 학생별 override > 반 설정 > 기본 100 (테스트는 100점 만점)
     max: (doc.testMaxOverride ??
       (maxMap ? maxMap[`${date}|${subject}`] ?? 100 : 100)) as number,

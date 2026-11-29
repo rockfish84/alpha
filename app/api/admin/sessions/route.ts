@@ -105,6 +105,7 @@ export async function PATCH(req: Request) {
   }
   if ("solved" in patch) set.solved = patch.solved ?? "";
   if ("adminNote" in patch) set.adminNote = patch.adminNote ?? "";
+  if ("adminNotePlain" in patch) set.adminNotePlain = !!patch.adminNotePlain;
 
   const doc = await Session.findOneAndUpdate(
     sessionKey,

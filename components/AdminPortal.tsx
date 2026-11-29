@@ -751,14 +751,41 @@ const BoardRow = React.memo(function BoardRow({
         />
       </td>
       <td style={{ padding: "10px 12px" }}>
-        <LazyInput
-          value={r?.adminNote ?? ""}
-          placeholder="특이사항"
-          title="주간 성적 문자에 '추가 피드백 : 내용'으로 학부모께 나갑니다"
-          onType={onEditing}
-          onCommit={(v) => patch({ adminNote: v })}
-          style={{ ...inputBase, width: 140, padding: "6px 8px" }}
-        />
+        {/* 특이사항은 주간 성적 문자에 나간다. 추가 피드백 체크(기본): "추가 피드백 : 내용" / 해제: 내용만 */}
+        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <LazyInput
+            value={r?.adminNote ?? ""}
+            placeholder="특이사항"
+            title={
+              r?.adminNotePlain
+                ? "주간 성적 문자에 내용만 그대로 학부모께 나갑니다"
+                : "주간 성적 문자에 '추가 피드백 : 내용'으로 학부모께 나갑니다"
+            }
+            onType={onEditing}
+            onCommit={(v) => patch({ adminNote: v })}
+            style={{ ...inputBase, width: 140, padding: "6px 8px" }}
+          />
+          <label
+            title="체크하면 '추가 피드백 : 내용', 해제하면 내용만 주간 문자에 나갑니다"
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 4,
+              fontSize: 12,
+              fontWeight: 700,
+              color: r?.adminNotePlain ? T.muted : T.sub,
+              whiteSpace: "nowrap",
+              cursor: "pointer",
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={!r?.adminNotePlain}
+              onChange={(e) => patch({ adminNotePlain: !e.target.checked })}
+            />
+            추가 피드백
+          </label>
+        </div>
       </td>
       <td style={{ padding: "10px 12px" }}>
         {r?.submitted && (
@@ -3829,8 +3856,9 @@ type WeekBlock = {
   hwSsen: number | null;
   /** 이 반의 과제 두 칸 이름 */
   hwLabels: HwLabels;
-  /** 클리닉 현황 '특이사항' — 문자에 "추가 피드백"으로 들어간다 */
+  /** 클리닉 현황 '특이사항' — 문자에 "추가 피드백 : 내용" (notePlain 이면 내용만) */
   note: string;
+  notePlain: boolean;
 };
 
 // 한 학생의 (선택 날짜 × 수강 과목) 블록을 조건에 맞게 생성.
@@ -3865,6 +3893,7 @@ function buildStudentBlocks(
         hwSsen: r.hwSsen,
         hwLabels: hwLabelsFor(hwLabelsBySubject, subject),
         note: (r.adminNote ?? "").trim(),
+        notePlain: !!r.adminNotePlain,
       });
     }
   }
@@ -3987,9 +4016,19 @@ function imageLeadText(blocks: WeekBlock[]): string {
     .map((b) => b.additionalMessage.trim())
     .filter(Boolean)
     .join("\n");
-  return [greetingText(subs), additional, weeklyFeedbackText(blocks)]
-    .filter(Boolean)
-    .join("\n\n");
+  return [greetingText(subs), additional, feedbackOf(blocks)].filter(Boolean).join("\n\n");
+}
+
+/** 특이사항 → 문자에 넣을 글 ("추가 피드백 : 내용", 추가 피드백을 끈 회차는 내용만) */
+function feedbackOf(blocks: WeekBlock[]): string {
+  return weeklyFeedbackText(
+    blocks.map((b) => ({
+      dateIso: b.dateIso,
+      subject: b.subject,
+      note: b.note,
+      plain: b.notePlain,
+    }))
+  );
 }
 
 /** 한 학생에게 보낼 문자 묶음 (회차 상세 카드 여러 장 + 반별 추이 카드) */
@@ -4106,7 +4145,7 @@ function buildWeeklyText(blocks: WeekBlock[]): string {
     })
     .join("\n\n");
   // 인사말 → (반 공통 추가 안내) → 추가 피드백(학생별 특이사항) → 회차별 점수
-  return [header, additional, weeklyFeedbackText(blocks), body].filter(Boolean).join("\n\n");
+  return [header, additional, feedbackOf(blocks), body].filter(Boolean).join("\n\n");
 }
 
 function AdminWeekly({
@@ -5885,6 +5924,7 @@ export function AdminPortal({ onLogout }: { onLogout: () => void }) {
           rankExcludedReason: "",
           solved: "",
           adminNote: "",
+          adminNotePlain: false,
           max: null,
           ...patch,
         } as ClinicSession,

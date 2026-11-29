@@ -128,6 +128,8 @@ const SessionSchema = new Schema(
     rankExcludedReason: { type: String, default: "", maxlength: RANK_NOTE_MAX_LENGTH },
     solved: { type: String, default: "" },
     adminNote: { type: String, default: "" },
+    // 주간 성적 문자에 특이사항을 "추가 피드백 :" 없이 내용만 넣는다 (기본은 머리말을 붙임)
+    adminNotePlain: { type: Boolean, default: false },
   },
   { timestamps: true }
 );

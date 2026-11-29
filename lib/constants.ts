@@ -145,6 +145,7 @@ export interface ClinicSession {
   rankExcludedReason: string; // 등수 자리에 보여 줄 사유 (예: 일찍 가서 테스트를 적게 봄)
   solved: string;
   adminNote: string; // 비고 / 특이사항
+  adminNotePlain: boolean; // true 면 주간 문자에 특이사항을 "추가 피드백 :" 없이 내용만 넣는다
   max: number | null; // 유효 만점 (override > 반 설정 > 10)
 }
 
@@ -206,6 +207,7 @@ export function blankSession(
     rankExcludedReason: "",
     solved: "",
     adminNote: "",
+    adminNotePlain: false,
     max: null,
   };
 }
