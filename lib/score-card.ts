@@ -4,6 +4,7 @@ import { FONT, T } from "./constants";
 import { hasMath, parseMath, type MathNode } from "./math-format";
 import { rankExcludedLabel } from "./rank";
 import { normalizeHwLabels, type HwLabels } from "./hw-labels";
+import { SCORE_BUCKETS } from "./grading";
 
 export const CARD_WIDTH = 1500; // 솔라피 MMS 가로 한도(1500)를 꽉 채워 최대 해상도
 export const CARD_MAX_HEIGHT = 1440; // 솔라피 MMS 세로 한도(1440)
@@ -55,13 +56,8 @@ export interface TrendCardData extends CardWho {
   trend: { date: string; score: number; average: number | null }[];
 }
 
-const BUCKETS: [string, number, number][] = [
-  ["91~100", 91, 100],
-  ["71~90", 71, 90],
-  ["51~70", 51, 70],
-  ["31~50", 31, 50],
-  ["0~30", 0, 30],
-];
+// 점수 분포 구간 — 학생 화면과 같은 구간 (서버가 세는 분포도 이 순서)
+const BUCKETS: [string, number, number][] = SCORE_BUCKETS.map((b) => [b.label, b.min, b.max]);
 
 const md = (iso: string) => {
   const [, m, d] = iso.split("-");

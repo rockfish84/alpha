@@ -594,11 +594,11 @@ export interface ScoreBucket {
   max: number;
 }
 export const SCORE_BUCKETS: ScoreBucket[] = [
-  { label: "91~100", min: 91, max: 100 },
-  { label: "71~90", min: 71, max: 90 },
-  { label: "51~70", min: 51, max: 70 },
-  { label: "31~50", min: 31, max: 50 },
-  { label: "0~30", min: 0, max: 30 },
+  { label: "90~100", min: 90, max: 100 },
+  { label: "70~89", min: 70, max: 89 },
+  { label: "50~69", min: 50, max: 69 },
+  { label: "30~49", min: 30, max: 49 },
+  { label: "0~29", min: 0, max: 29 },
 ];
 
 export function bucketIndex(pct: number): number {

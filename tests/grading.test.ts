@@ -304,15 +304,20 @@ test("문제 형태는 보기 수로 구분한다 (0 = 단답형)", () => {
   assert.equal(isMultipleChoice(q({ no: 1, choices: 0 })), false);
 });
 
-test("점수 분포 구간은 100~91 / 90~71 / 70~51 / 50~31 / 30~0", () => {
+test("점수 분포 구간은 90~100 / 70~89 / 50~69 / 30~49 / 0~29", () => {
   assert.equal(bucketIndex(100), 0);
-  assert.equal(bucketIndex(91), 0);
-  assert.equal(bucketIndex(90), 1);
-  assert.equal(bucketIndex(71), 1);
-  assert.equal(bucketIndex(51), 2);
-  assert.equal(bucketIndex(31), 3);
+  assert.equal(bucketIndex(90), 0);
+  assert.equal(bucketIndex(89), 1);
+  assert.equal(bucketIndex(70), 1);
+  assert.equal(bucketIndex(69), 2);
+  assert.equal(bucketIndex(50), 2);
+  assert.equal(bucketIndex(49), 3);
+  assert.equal(bucketIndex(30), 3);
+  assert.equal(bucketIndex(29), 4);
   assert.equal(bucketIndex(0), 4);
-  assert.deepEqual(buildDistribution([100, 95, 80, 60, 40, 10]), [2, 1, 1, 1, 1]);
+  // 화면에 보이는 점수(반올림)와 같은 구간에 넣는다: 89.6점 → 90점 → 90~100
+  assert.equal(bucketIndex(89.6), 0);
+  assert.deepEqual(buildDistribution([100, 90, 89, 70, 50, 30, 29]), [2, 2, 1, 1, 1]);
 });
 
 test("제외 문항은 만점에서 빠지고 남은 문항으로 100점을 다시 나눈다", () => {
