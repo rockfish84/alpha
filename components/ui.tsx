@@ -509,6 +509,8 @@ export function LazyInput({
   title,
   inputMode,
   multiline,
+  rows,
+  autoGrow,
   disabled,
   maxLength,
 }: {
@@ -522,10 +524,19 @@ export function LazyInput({
   title?: string;
   inputMode?: React.InputHTMLAttributes<HTMLInputElement>["inputMode"];
   multiline?: boolean;
+  rows?: number;
+  /** multiline 일 때 글 길이에 맞춰 높이를 늘린다 (스크롤 없이 전부 보이게) */
+  autoGrow?: boolean;
   disabled?: boolean;
   maxLength?: number;
 }) {
   const ref = React.useRef<HTMLInputElement & HTMLTextAreaElement>(null);
+  const grow = React.useCallback(() => {
+    const el = ref.current;
+    if (!multiline || !autoGrow || !el) return;
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight + el.offsetHeight - el.clientHeight}px`;
+  }, [multiline, autoGrow]);
   const committedRef = React.useRef(value);
   const focused = React.useRef(false);
   const timer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -539,7 +550,22 @@ export function LazyInput({
       el.value = value;
       committedRef.current = value;
     }
-  }, [value]);
+    grow();
+  }, [value, grow]);
+
+  // 칸 너비가 바뀌면 줄바꿈이 달라지므로 높이를 다시 맞춘다
+  React.useEffect(() => {
+    const el = ref.current;
+    if (!multiline || !autoGrow || !el || typeof ResizeObserver === "undefined") return;
+    let width = el.offsetWidth;
+    const ro = new ResizeObserver(() => {
+      if (el.offsetWidth === width) return;
+      width = el.offsetWidth;
+      grow();
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [multiline, autoGrow, grow]);
 
   React.useEffect(
     () => () => {
@@ -571,6 +597,7 @@ export function LazyInput({
     },
     onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
       const v = e.target.value;
+      grow();
       onType?.();
       if (timer.current) clearTimeout(timer.current);
       timer.current = setTimeout(() => commit(v), delay);
@@ -582,7 +609,7 @@ export function LazyInput({
   };
 
   return multiline ? (
-    <textarea {...(handlers as any)} />
+    <textarea {...(handlers as any)} rows={rows} />
   ) : (
     <input {...(handlers as any)} type={type} inputMode={inputMode} />
   );

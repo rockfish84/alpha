@@ -750,42 +750,60 @@ const BoardRow = React.memo(function BoardRow({
           style={{ ...inputBase, width: 120, padding: "6px 8px" }}
         />
       </td>
-      <td style={{ padding: "10px 12px" }}>
-        {/* 특이사항은 주간 성적 문자에 나간다. 추가 피드백 체크(기본): "추가 피드백 : 내용" / 해제: 내용만 */}
-        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-          <LazyInput
-            value={r?.adminNote ?? ""}
-            placeholder="특이사항"
-            title={
-              r?.adminNotePlain
-                ? "주간 성적 문자에 내용만 그대로 학부모께 나갑니다"
-                : "주간 성적 문자에 '추가 피드백 : 내용'으로 학부모께 나갑니다"
-            }
-            onType={onEditing}
-            onCommit={(v) => patch({ adminNote: v })}
-            style={{ ...inputBase, width: 140, padding: "6px 8px" }}
+      {/* 특이사항은 주간 성적 문자에 나간다. 추가 피드백 체크(기본): "추가 피드백 : 내용" / 해제: 내용만.
+          학부모께 가는 문장이라 남는 너비를 모두 쓰고, 글이 길면 줄을 바꿔 전부 보이게 한다. */}
+      <td style={{ padding: "8px 12px", width: "100%", minWidth: 240 }}>
+        <LazyInput
+          multiline
+          autoGrow
+          rows={1}
+          value={r?.adminNote ?? ""}
+          placeholder="특이사항"
+          title={
+            r?.adminNotePlain
+              ? "주간 성적 문자에 내용만 그대로 학부모께 나갑니다"
+              : "주간 성적 문자에 '추가 피드백 : 내용'으로 학부모께 나갑니다"
+          }
+          onType={onEditing}
+          onCommit={(v) => patch({ adminNote: v })}
+          style={{
+            ...inputBase,
+            display: "block",
+            width: "100%",
+            padding: "7px 10px",
+            fontSize: 14,
+            lineHeight: 1.5,
+            resize: "none",
+            overflow: "hidden",
+            // 한글은 단어 중간이 아니라 띄어쓰기에서 줄을 바꾼다 (아주 긴 영문·숫자만 쪼갬)
+            wordBreak: "keep-all",
+            overflowWrap: "anywhere",
+          }}
+        />
+        {/* 적은 내용이 있을 때만 보인다 (빈 칸마다 체크박스가 있으면 표가 어수선하다) */}
+        {!!r?.adminNote?.trim() && (
+        <label
+          title="체크하면 '추가 피드백 : 내용', 해제하면 내용만 주간 문자에 나갑니다"
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 4,
+            marginTop: 5,
+            fontSize: 12,
+            fontWeight: 700,
+            color: r?.adminNotePlain ? T.muted : T.sub,
+            whiteSpace: "nowrap",
+            cursor: "pointer",
+          }}
+        >
+          <input
+            type="checkbox"
+            checked={!r?.adminNotePlain}
+            onChange={(e) => patch({ adminNotePlain: !e.target.checked })}
           />
-          <label
-            title="체크하면 '추가 피드백 : 내용', 해제하면 내용만 주간 문자에 나갑니다"
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 4,
-              fontSize: 12,
-              fontWeight: 700,
-              color: r?.adminNotePlain ? T.muted : T.sub,
-              whiteSpace: "nowrap",
-              cursor: "pointer",
-            }}
-          >
-            <input
-              type="checkbox"
-              checked={!r?.adminNotePlain}
-              onChange={(e) => patch({ adminNotePlain: !e.target.checked })}
-            />
-            추가 피드백
-          </label>
-        </div>
+          추가 피드백
+        </label>
+        )}
       </td>
       <td style={{ padding: "10px 12px" }}>
         {r?.submitted && (
@@ -1191,7 +1209,7 @@ function AdminBoard({
           >
             <thead>
               <tr style={{ background: "#F6F8FB" }}>
-                {["학생", "출석", "질문 문제", hwLabels[0], hwLabels[1], "테스트", "해결 문제", "비고", ""].map(
+                {["학생", "출석", "질문 문제", hwLabels[0], hwLabels[1], "테스트", "해결 문제", "특이사항", ""].map(
                   (h, i) => (
                     <th
                       key={i}
