@@ -85,6 +85,7 @@ import {
   type CardRound,
 } from "@/lib/score-card";
 import { classStats, rankAmong, type RankEntry } from "@/lib/rank";
+import { weeklyFeedbackText } from "@/lib/weekly-feedback";
 
 /* ============================== VIEW STATE 저장 ==============================
    선택한 탭·날짜·과목을 브라우저에 저장 → 새로고침해도 보던 화면 유지. */
@@ -753,6 +754,7 @@ const BoardRow = React.memo(function BoardRow({
         <LazyInput
           value={r?.adminNote ?? ""}
           placeholder="특이사항"
+          title="주간 성적 문자에 '추가 피드백 : 내용'으로 학부모께 나갑니다"
           onType={onEditing}
           onCommit={(v) => patch({ adminNote: v })}
           style={{ ...inputBase, width: 140, padding: "6px 8px" }}
@@ -3827,6 +3829,8 @@ type WeekBlock = {
   hwSsen: number | null;
   /** 이 반의 과제 두 칸 이름 */
   hwLabels: HwLabels;
+  /** 클리닉 현황 '특이사항' — 문자에 "추가 피드백"으로 들어간다 */
+  note: string;
 };
 
 // 한 학생의 (선택 날짜 × 수강 과목) 블록을 조건에 맞게 생성.
@@ -3860,6 +3864,7 @@ function buildStudentBlocks(
         hwDone: r.hwDone, // 조건4: 과제만 있으면 과제만 (null 은 줄 생략)
         hwSsen: r.hwSsen,
         hwLabels: hwLabelsFor(hwLabelsBySubject, subject),
+        note: (r.adminNote ?? "").trim(),
       });
     }
   }
@@ -3982,7 +3987,9 @@ function imageLeadText(blocks: WeekBlock[]): string {
     .map((b) => b.additionalMessage.trim())
     .filter(Boolean)
     .join("\n");
-  return [greetingText(subs), additional].filter(Boolean).join("\n\n");
+  return [greetingText(subs), additional, weeklyFeedbackText(blocks)]
+    .filter(Boolean)
+    .join("\n\n");
 }
 
 /** 한 학생에게 보낼 문자 묶음 (회차 상세 카드 여러 장 + 반별 추이 카드) */
@@ -4098,7 +4105,8 @@ function buildWeeklyText(blocks: WeekBlock[]): string {
       return lines.join("\n");
     })
     .join("\n\n");
-  return [header, additional, body].filter(Boolean).join("\n\n");
+  // 인사말 → (반 공통 추가 안내) → 추가 피드백(학생별 특이사항) → 회차별 점수
+  return [header, additional, weeklyFeedbackText(blocks), body].filter(Boolean).join("\n\n");
 }
 
 function AdminWeekly({
