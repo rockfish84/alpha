@@ -7,6 +7,7 @@ import {
   ANSWER_KEY_PROMPT,
   UNIT_ORDER_FILENAME,
   UNIT_ORDER_TEXT,
+  answerKeyDiff,
   answerKeyQuestions,
   decodeAnswerKeyFile,
   parseAnswerKeyRows,
@@ -317,4 +318,53 @@ test("지침은 저장소의 두 파일을 가리키고, 단원 순서 파일에
   assert.ok(!ANSWER_KEY_PROMPT.includes("이차방정식과 이차함수"));
   const units = UNIT_ORDER_TEXT.trim().split("\n").slice(2);
   assert.deepEqual(units, [...COMMON_MATH_UNITS]);
+});
+
+test("다시 올릴 때: 지금 표와 달라지는 정답·유형·형태·배점과 생기고 없어지는 문항을 알려 준다", () => {
+  const q = (no: number, answer: string, extra: Partial<TestQuestion> = {}): TestQuestion => ({
+    no,
+    part: 0,
+    answer,
+    points: 25,
+    type: "인수분해",
+    difficulty: "중",
+    choices: 0,
+    ...extra,
+  });
+  const before = [q(1, "x²+1"), q(2, "4", { choices: 5 }), q(3, "3/4"), q(4, "7")];
+  const after = [
+    q(1, "x^2+1", { difficulty: "" }), // 표기만 다름 → 같은 답
+    q(2, "5", { choices: 5, type: "복소수" }),
+    q(3, "3/4", { choices: 5, points: 20 }),
+    q(5, "2√3", { points: 30 }),
+  ];
+  const diff = answerKeyDiff(before, after);
+  assert.deepEqual(
+    diff.map((d) => [d.label, d.status, d.answer ?? "", d.fields.map((f) => `${f.name}:${f.before}→${f.after}`)]),
+    [
+      ["2", "changed", "", ["정답:4→5", "유형:인수분해→복소수"]],
+      ["3", "changed", "", ["형태:단답형→객관식 (5)", "배점:25→20"]],
+      ["4", "removed", "7", []],
+      ["5", "added", "2√3", []],
+    ]
+  );
+  // 똑같으면 달라지는 곳이 없다 (난이도는 비교하지 않는다)
+  assert.deepEqual(answerKeyDiff(before, before.map((x) => ({ ...x, difficulty: "" as const }))), []);
+});
+
+test("다시 올릴 때: 부분문제로 나뉘면 큰 번호는 없어지고 부분문제가 새로 생긴다", () => {
+  const base = { points: 50, type: "함수", difficulty: "" as const, choices: 0 };
+  const diff = answerKeyDiff(
+    [{ no: 1, part: 0, answer: "3", ...base }, { no: 2, part: 0, answer: "5", ...base }],
+    [
+      { no: 1, part: 0, answer: "3", ...base },
+      { no: 2, part: 1, answer: "1", ...base, points: 25 },
+      { no: 2, part: 2, answer: "2", ...base, points: 25 },
+    ]
+  );
+  assert.deepEqual(diff.map((d) => [d.label, d.status]), [
+    ["2", "removed"],
+    ["2-(1)", "added"],
+    ["2-(2)", "added"],
+  ]);
 });

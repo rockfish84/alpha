@@ -2480,6 +2480,11 @@ export function AdminScores({
             date={date}
             pointsStyle={pastExam ? "naesin" : "integer"}
             current={questions}
+            answeredCount={
+              roster.filter((r) =>
+                Object.values(answers[r.studentId] ?? {}).some((v) => String(v ?? "").trim())
+              ).length
+            }
             onApply={(next) => {
               setQuestions(next);
               setDirty(true);

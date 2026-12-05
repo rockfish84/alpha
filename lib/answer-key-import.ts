@@ -8,7 +8,10 @@ import {
   FULL_SCORE,
   MAX_QUESTION_COUNT,
   MAX_QUESTION_POINTS,
+  acceptedAnswers,
   distributePoints,
+  gradableQuestions,
+  isMultipleChoice,
   questionLabel,
   sortQuestions,
   splitInSteps,
@@ -648,6 +651,76 @@ export function answerKeyQuestions(
   return opts.useFilePoints && result.pointsSum != null
     ? sortQuestions(questions)
     : distributePoints(questions, { style: opts.style });
+}
+
+/* ============================== 지금 표와 비교 ============================== */
+export interface AnswerKeyFieldChange {
+  name: "정답" | "유형" | "형태" | "배점";
+  before: string;
+  after: string;
+}
+
+export interface AnswerKeyDiff {
+  label: string;
+  /** added = 새로 생기는 문항, removed = 없어지는 문항, changed = 칸이 바뀌는 문항 */
+  status: "added" | "removed" | "changed";
+  /** 새로 생기거나 없어지는 문항의 정답 */
+  answer?: string;
+  fields: AnswerKeyFieldChange[];
+}
+
+const formName = (q: TestQuestion) => (isMultipleChoice(q) ? `객관식 (${q.choices})` : "단답형");
+
+/** 같은 답으로 채점되는지 (x² 와 x^2 처럼 표기만 다르면 같은 답) */
+function sameAnswer(a: string, b: string): boolean {
+  const key = (s: string) => [...new Set(acceptedAnswers(s))].sort().join("|");
+  return key(a) === key(b);
+}
+
+/**
+ * 지금 표(before)를 정답표(after)로 바꾸면 달라지는 곳. 채점 대상 문항끼리 문번으로 맞춰
+ * 정답 · 유형 · 형태 · 배점을 비교한다. 난이도는 같은 문번에 그대로 남으므로 보지 않는다.
+ */
+export function answerKeyDiff(
+  before: readonly TestQuestion[],
+  after: readonly TestQuestion[]
+): AnswerKeyDiff[] {
+  const old = new Map(gradableQuestions([...before]).map((q) => [questionLabel(q), q]));
+  const next = new Map(gradableQuestions([...after]).map((q) => [questionLabel(q), q]));
+  const labels = sortQuestions([
+    ...old.values(),
+    ...[...next.values()].filter((q) => !old.has(questionLabel(q))),
+  ]).map(questionLabel);
+
+  const out: AnswerKeyDiff[] = [];
+  for (const label of labels) {
+    const a = old.get(label);
+    const b = next.get(label);
+    if (!a || !b) {
+      out.push({
+        label,
+        status: a ? "removed" : "added",
+        answer: (a ?? b)?.answer ?? "",
+        fields: [],
+      });
+      continue;
+    }
+    const fields: AnswerKeyFieldChange[] = [];
+    if (!sameAnswer(a.answer, b.answer)) {
+      fields.push({ name: "정답", before: a.answer.trim(), after: b.answer.trim() });
+    }
+    if (a.type.trim() !== b.type.trim()) {
+      fields.push({ name: "유형", before: a.type.trim(), after: b.type.trim() });
+    }
+    if (formName(a) !== formName(b)) {
+      fields.push({ name: "형태", before: formName(a), after: formName(b) });
+    }
+    if (Math.abs((a.points || 0) - (b.points || 0)) >= 0.005) {
+      fields.push({ name: "배점", before: String(a.points || 0), after: String(b.points || 0) });
+    }
+    if (fields.length) out.push({ label, status: "changed", fields });
+  }
+  return out;
 }
 
 /* ============================== 다른 AI 의 파일 저장소 · 지침 ============================== */

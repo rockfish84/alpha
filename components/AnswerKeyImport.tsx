@@ -1,7 +1,14 @@
 "use client";
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, ChevronUp, ClipboardCopy, Download, FileUp } from "lucide-react";
+import {
+  AlertTriangle,
+  ChevronDown,
+  ChevronUp,
+  ClipboardCopy,
+  Download,
+  FileUp,
+} from "lucide-react";
 import { T, md } from "@/lib/constants";
 import { api } from "@/lib/api";
 import {
@@ -10,9 +17,11 @@ import {
   ANSWER_KEY_PROMPT,
   UNIT_ORDER_FILENAME,
   UNIT_ORDER_TEXT,
+  answerKeyDiff,
   answerKeyQuestions,
   decodeAnswerKeyFile,
   parseAnswerKeyText,
+  type AnswerKeyDiff,
 } from "@/lib/answer-key-import";
 import {
   FULL_SCORE,
@@ -63,10 +72,39 @@ function downloadText(filename: string, text: string, type: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+/** 확인 칸의 한 줄: "3번 · 정답 4 → 5 · 배점 10 → 9" / "11번 · 새로 생김 (정답 7)" */
+function DiffLine({ diff }: { diff: AnswerKeyDiff }) {
+  const value = (name: string, v: string) =>
+    !v ? <span style={{ color: T.muted }}>(없음)</span> : name === "정답" ? <MathText text={v} /> : v;
+  return (
+    <div>
+      <b>{diff.label}번</b>
+      {diff.status === "changed" ? (
+        diff.fields.map((f) => (
+          <span key={f.name}>
+            {" · "}
+            {f.name} <span style={{ color: T.sub }}>{value(f.name, f.before)}</span> →{" "}
+            <b>{value(f.name, f.after)}</b>
+          </span>
+        ))
+      ) : (
+        <span>
+          {" · "}
+          <b style={{ color: diff.status === "added" ? T.ok : T.bad }}>
+            {diff.status === "added" ? "새로 생김" : "없어짐"}
+          </b>{" "}
+          (정답 {value("정답", diff.answer ?? "")})
+        </span>
+      )}
+    </div>
+  );
+}
+
 /**
  * 정답표 불러오기. 다른 AI가 시험지와 함께 만든 정답표(CSV·엑셀·붙여 넣은 표)를 읽어
  * 미리 보여 주고, 확인하면 답안 키 표를 통째로 채운다. 저장(재채점)은 원래 화면에서 한다.
  * 난이도는 정답표에서 읽지 않고, 지금 표에 입력해 둔 값을 같은 문번에 남긴다.
+ * 이미 채운 답안 키를 바꿀 때는(수정본을 다시 올릴 때) 달라지는 곳을 보여 주고 한 번 더 묻는다.
  */
 export function AnswerKeyImportModal({
   open,
@@ -76,6 +114,7 @@ export function AnswerKeyImportModal({
   date,
   pointsStyle,
   current,
+  answeredCount,
   onApply,
 }: {
   open: boolean;
@@ -85,8 +124,10 @@ export function AnswerKeyImportModal({
   date: string;
   /** 정답표에 배점이 없을 때 배분 방식 (기출 회차 = 내신식) */
   pointsStyle: PointsStyle;
-  /** 지금 표의 답안 키 (난이도를 남기고, 입력해 둔 내용이 있으면 바꾸기 전에 묻는다) */
+  /** 지금 표의 답안 키 (난이도를 남기고, 달라지는 곳을 비교한다) */
   current: TestQuestion[];
+  /** 이 회차에 답안이 입력된 학생 수 (답안 키를 저장하면 다시 채점된다) */
+  answeredCount: number;
   onApply: (questions: TestQuestion[]) => void;
 }) {
   const [text, setText] = useState("");
@@ -98,6 +139,8 @@ export function AnswerKeyImportModal({
   const [useFilePoints, setUseFilePoints] = useState(false);
   const [copied, setCopied] = useState(false);
   const [showPrompt, setShowPrompt] = useState(false);
+  // 달라지는 곳을 보여 주고 "정말 올리시겠습니까?"를 묻는 중
+  const [confirming, setConfirming] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -106,6 +149,7 @@ export function AnswerKeyImportModal({
     setFileName("");
     setError("");
     setShowPrompt(false);
+    setConfirming(false);
   }, [open]);
 
   // 이 반에서 쓰던 유형 (단원 순서 + 지난 회차) — 띄어쓰기를 맞추고 처음 보는 유형을 알려 준다
@@ -145,7 +189,17 @@ export function AnswerKeyImportModal({
     [result, useFilePoints, pointsStyle, current]
   );
   const keptDifficulty = questions.filter((q) => q.difficulty).length;
-  const replacing = current.some((q) => q.answer.trim() || q.type.trim() || q.difficulty);
+  // 이미 채워 둔 답안 키가 있으면(수정본을 다시 올리는 경우) 달라지는 곳을 비교한다
+  const hasKey = current.some((q) => q.answer.trim() || q.type.trim());
+  const diff = useMemo(
+    () => (hasKey && questions.length ? answerKeyDiff(current, questions) : []),
+    [hasKey, current, questions]
+  );
+  const noChange = hasKey && questions.length > 0 && diff.length === 0;
+  // 정답표 내용이 바뀌면 확인을 다시 받는다
+  useEffect(() => {
+    setConfirming(false);
+  }, [questions]);
   const mainCount = new Set(questions.map((q) => q.no)).size;
   const choiceCount = questions.filter(isMultipleChoice).length;
   const issues = result?.issues ?? [];
@@ -205,20 +259,15 @@ export function AnswerKeyImportModal({
     }
   };
 
-  const apply = () => {
-    if (!questions.length) return;
-    if (
-      replacing &&
-      !confirm(
-        `지금 표의 정답·유형·형태·배점을 정답표 내용(${mainCount}문항)으로 바꿀까요?\n` +
-          "난이도는 같은 문번이면 그대로 둡니다.\n" +
-          "'답안 저장 · 재채점'을 누르기 전까지는 학생 점수에 반영되지 않습니다."
-      )
-    ) {
-      return;
-    }
+  const commit = () => {
     onApply(questions);
     onClose();
+  };
+
+  const apply = () => {
+    if (!questions.length || noChange) return;
+    if (hasKey) setConfirming(true);
+    else commit();
   };
 
   const styleName = pointsStyle === "naesin" ? "내신식" : "균등";
@@ -495,25 +544,92 @@ export function AnswerKeyImportModal({
         </div>
       )}
 
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: 8,
-          flexWrap: "wrap",
-          marginTop: 16,
-        }}
-      >
-        <span style={{ fontSize: 12.5, color: T.sub, flex: 1, minWidth: 220 }}>
-          표에 채운 뒤 <b>답안 저장 · 재채점</b>을 눌러야 저장됩니다.
-        </span>
-        <Btn variant="outline" size="sm" onClick={onClose}>
-          취소
-        </Btn>
-        <Btn size="sm" onClick={apply} disabled={!questions.length}>
-          표에 채우기{questions.length ? ` (${mainCount}문항)` : ""}
-        </Btn>
-      </div>
+      {confirming ? (
+        <div
+          style={{
+            marginTop: 16,
+            border: `1.5px solid ${T.warn}`,
+            background: T.warnSoft,
+            borderRadius: 12,
+            padding: "12px 14px",
+          }}
+        >
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 6,
+              fontSize: 14.5,
+              fontWeight: 800,
+              color: T.warn,
+              marginBottom: 8,
+            }}
+          >
+            <AlertTriangle size={17} />
+            주의 — 이 부분들이 달라집니다 ({diff.length}문항)
+          </div>
+          <div
+            style={{
+              maxHeight: 240,
+              overflowY: "auto",
+              background: "#fff",
+              borderRadius: 9,
+              padding: "6px 12px",
+              fontSize: 13,
+              lineHeight: 1.8,
+              color: T.ink,
+            }}
+          >
+            {diff.map((d) => (
+              <DiffLine key={d.label} diff={d} />
+            ))}
+          </div>
+          <div style={{ fontSize: 12.5, color: T.sub, lineHeight: 1.6, marginTop: 8 }}>
+            난이도는 같은 문번이면 그대로 남습니다. 표에 채운 뒤 <b>답안 저장 · 재채점</b>을 눌러야
+            저장되고
+            {answeredCount > 0
+              ? `, 그때 답안이 입력된 학생 ${answeredCount}명이 다시 채점됩니다.`
+              : "."}
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
+            <span style={{ flex: 1, minWidth: 160, fontSize: 14, fontWeight: 800, color: T.ink }}>
+              정말 올리시겠습니까?
+            </span>
+            <Btn variant="outline" size="sm" onClick={() => setConfirming(false)}>
+              취소
+            </Btn>
+            <Btn size="sm" onClick={commit} style={{ background: T.warn, borderColor: T.warn }}>
+              올리기
+            </Btn>
+          </div>
+        </div>
+      ) : (
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
+            flexWrap: "wrap",
+            marginTop: 16,
+          }}
+        >
+          <span style={{ fontSize: 12.5, color: noChange ? T.warn : T.sub, flex: 1, minWidth: 220 }}>
+            {noChange ? (
+              "지금 표와 똑같아 바뀌는 곳이 없습니다."
+            ) : (
+              <>
+                표에 채운 뒤 <b>답안 저장 · 재채점</b>을 눌러야 저장됩니다.
+              </>
+            )}
+          </span>
+          <Btn variant="outline" size="sm" onClick={onClose}>
+            취소
+          </Btn>
+          <Btn size="sm" onClick={apply} disabled={!questions.length || noChange}>
+            표에 채우기{questions.length ? ` (${mainCount}문항)` : ""}
+          </Btn>
+        </div>
+      )}
     </Modal>
   );
 }
