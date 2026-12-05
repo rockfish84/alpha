@@ -21,6 +21,7 @@ import {
   ScanLine,
   ListOrdered,
   School,
+  FileUp,
 } from "lucide-react";
 import { T, md, pickGradingDate, todayIso, type Student } from "@/lib/constants";
 import { api } from "@/lib/api";
@@ -66,6 +67,8 @@ import { Btn, Card, Empty, LazyInput, Modal, Pill, SectionTitle, inputBase, lbl 
 import { RANK_NOTE_MAX_LENGTH, classStats, type RankEntry } from "@/lib/rank";
 import { MathText } from "./MathText";
 import { RegionMarker } from "./RegionMarker";
+import { AnswerKeyImportModal } from "./AnswerKeyImport";
+import { COMMON_MATH_UNITS } from "@/lib/type-order";
 
 interface RosterRow {
   studentId: string;
@@ -179,9 +182,30 @@ function TypeOrderModal({
 
   return (
     <Modal open={open} onClose={onClose} title={`유형(단원) 순서 · ${subject}`} width={560}>
-      <div style={{ fontSize: 13, color: T.sub, lineHeight: 1.65, marginBottom: 12 }}>
-        배우는 순서대로 <b>한 줄에 하나씩</b> 적어 주세요. 학생 화면의{" "}
-        <b>유형별 강약점 → 단원 순</b> 정렬에 이 순서가 쓰입니다.
+      <div
+        style={{
+          display: "flex",
+          alignItems: "flex-start",
+          gap: 10,
+          marginBottom: 12,
+        }}
+      >
+        <div style={{ flex: 1, fontSize: 13, color: T.sub, lineHeight: 1.65 }}>
+          배우는 순서대로 <b>한 줄에 하나씩</b> 적어 주세요. 학생 화면의{" "}
+          <b>유형별 강약점 → 단원 순</b> 정렬에 이 순서가 쓰입니다.
+        </div>
+        <Btn
+          variant="outline"
+          size="xs"
+          disabled={loading}
+          title="공통수학1·2 단원(다항식의 연산 ~ 무리함수)을 배우는 순서대로 채웁니다"
+          onClick={() => {
+            if (text.trim() && !confirm("지금 목록을 공통수학 단원 순서로 바꿀까요?")) return;
+            setText(COMMON_MATH_UNITS.join("\n"));
+          }}
+        >
+          공통수학 단원 넣기
+        </Btn>
       </div>
       {loading ? (
         <div style={{ padding: 20, color: T.muted }}>불러오는 중…</div>
@@ -546,6 +570,7 @@ function AnswerKeyEditor({
   pastExamSchool,
   setPastExamSchool,
   onOpenTypeOrder,
+  onOpenImport,
 }: {
   questions: TestQuestion[];
   setQuestions: (next: TestQuestion[]) => void;
@@ -559,6 +584,7 @@ function AnswerKeyEditor({
   pastExamSchool: string;
   setPastExamSchool: (v: string) => void;
   onOpenTypeOrder: () => void;
+  onOpenImport: () => void;
 }) {
   // 기출 회차는 내신식(소수점 한 자리), 그 외는 정수 배점
   const pointsStyle: PointsStyle = pastExam ? "naesin" : "integer";
@@ -816,6 +842,16 @@ function AnswerKeyEditor({
         </Pill>
         {dirty && <Pill tone="warn">저장 안 됨</Pill>}
         <div style={{ flex: 1 }} />
+        <Btn
+          variant="outline"
+          size="sm"
+          onClick={onOpenImport}
+          title="다른 AI가 시험지와 함께 만든 정답표(CSV·엑셀)로 아래 표를 한 번에 채웁니다"
+          style={{ borderColor: T.primary, color: T.primary }}
+        >
+          <FileUp size={14} />
+          정답표 불러오기
+        </Btn>
         <Btn variant="outline" size="sm" onClick={onOpenTypeOrder} title="유형(단원) 순서 설정">
           <ListOrdered size={14} />
           단원 순서
@@ -954,6 +990,9 @@ function AnswerKeyEditor({
           <b>합산 100 확인</b>으로 합계를 확인하세요.
           <br />
           정답은 <b>문자·문자열</b>도 됩니다. 복수 정답은 <b>|</b> 로 구분하세요 (예: <b>3|③</b>).
+          <br />
+          다른 AI가 시험지와 함께 만든 <b>정답표(CSV·엑셀)</b>는 위 <b>정답표 불러오기</b>로 정답 ·
+          유형 · 형태를 한 번에 채울 수 있습니다 (난이도는 직접 고르고, 다시 불러와도 남습니다).
           <br />
           그날 푼 문항만 채점하려면 표에서 <b>N번 삭제</b>로 빼면 됩니다 (예: 4·7·10번만 남기기).
           <br />
@@ -1975,6 +2014,7 @@ export function AdminScores({
   const [autoAdvance, setAutoAdvance] = useState(true);
   const [savedAt, setSavedAt] = useState(0);
   const [typeOrderOpen, setTypeOrderOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
 
   // silent=true 면 화면을 "불러오는 중"으로 바꾸지 않고 조용히 갱신한다.
   // (파일 업로드 후 새로고침할 때 열려 있는 모달이 닫히지 않도록)
@@ -2429,6 +2469,21 @@ export function AdminScores({
               setDirty(true);
             }}
             onOpenTypeOrder={() => setTypeOrderOpen(true)}
+            onOpenImport={() => setImportOpen(true)}
+          />
+
+          <AnswerKeyImportModal
+            open={importOpen}
+            onClose={() => setImportOpen(false)}
+            termId={termId}
+            subject={subject}
+            date={date}
+            pointsStyle={pastExam ? "naesin" : "integer"}
+            current={questions}
+            onApply={(next) => {
+              setQuestions(next);
+              setDirty(true);
+            }}
           />
 
           <TypeOrderModal

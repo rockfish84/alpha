@@ -80,7 +80,7 @@ export function buildQuestions(count: number): TestQuestion[] {
  * 더 준다 (시험지는 뒤로 갈수록 어려우므로). 합은 항상 total 과 같다.
  * 예) 100 을 15문항, step 1 → 6×5, 7×10 · 10 을 3개, step 0.1 → 3.3, 3.3, 3.4
  */
-function splitInSteps(total: number, n: number, step: number): number[] {
+export function splitInSteps(total: number, n: number, step: number): number[] {
   if (n <= 0) return [];
   const units = Math.round(total / step);
   const base = Math.floor(units / n);

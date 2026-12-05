@@ -4,6 +4,31 @@
 export const MAX_TYPES = 200;
 export const MAX_TYPE_LENGTH = 60;
 
+/** 공통수학 단원 (배우는 순서). 단원 순서 설정과, 시험지 만드는 AI 에 주는 단원 순서 파일에 쓴다. */
+export const COMMON_MATH_UNITS: readonly string[] = [
+  "다항식의 연산",
+  "항등식과 나머지정리",
+  "인수분해",
+  "복소수",
+  "이차방정식",
+  "이차방정식과 이차함수",
+  "여러 가지 방정식",
+  "여러 가지 부등식",
+  "경우의 수와 순열",
+  "조합",
+  "행렬",
+  "평면좌표",
+  "직선의 방정식",
+  "원의 방정식",
+  "도형의 이동",
+  "집합의 뜻과 포함 관계",
+  "집합의 연산",
+  "명제",
+  "함수",
+  "유리함수",
+  "무리함수",
+];
+
 export type TypeOrderBySubject = Record<string, string[]>;
 
 function entries(value: unknown): [string, unknown][] {
