@@ -285,6 +285,7 @@ const LATEX_WORDS: [RegExp, string][] = [
   [/\\(?:text|mathrm|mathbf|operatorname)\s*\{([^{}]*)\}/g, "$1"],
   [/\^\s*\{?\s*\\circ\s*\}?/g, "°"],
   [/\\(?:left|right)(?![a-zA-Z])/g, ""],
+  [/\\(log|ln|sin|cos|tan)(?![a-zA-Z])/g, "$1"],
   [/\\(?:leqslant|leq|le)(?![a-zA-Z])/g, "≤"],
   [/\\(?:geqslant|geq|ge)(?![a-zA-Z])/g, "≥"],
   [/\\(?:neq|ne)(?![a-zA-Z])/g, "≠"],
@@ -315,8 +316,8 @@ function group(s: string): string {
 }
 
 /**
- * 정답 표기 다듬기: LaTeX(\frac{3}{4}, \sqrt{2}, x^{2}, \le)와 sqrt(2) 를 사이트에서 치는
- * 모양(3/4, √2, x^2, ≤)으로 바꾼다. 채점은 원래 표기가 달라도 같은 답으로 보지만,
+ * 정답 표기 다듬기: LaTeX(\frac{3}{4}, \sqrt{2}, x^{2}, \log_{3}, \le)와 sqrt(2) 를 사이트에서 치는
+ * 모양(3/4, √2, x^2, log_3, ≤)으로 바꾼다. 채점은 원래 표기가 달라도 같은 답으로 보지만,
  * LaTeX 는 그대로 두면 학생 답과 맞지 않는다.
  */
 export function tidyAnswer(raw: string): string {
@@ -330,7 +331,8 @@ export function tidyAnswer(raw: string): string {
     const next = s
       .replace(/\\[dt]?frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}/g, (_, a: string, b: string) => `${group(a)}/${group(b)}`)
       .replace(/\\sqrt\s*\{([^{}]*)\}/g, (_, a: string) => `√${group(a)}`)
-      .replace(/\^\s*\{([^{}]*)\}/g, (_, a: string) => `^${group(a)}`);
+      .replace(/\^\s*\{([^{}]*)\}/g, (_, a: string) => `^${group(a)}`)
+      .replace(/_\s*\{([^{}]*)\}/g, (_, a: string) => `_${group(a)}`);
     if (next === s) break;
     s = next;
   }
@@ -773,7 +775,7 @@ export const ANSWER_KEY_PROMPT = [
   "2) 정답: 해설지의 최종 정답과 반드시 같게.",
   "   - 객관식은 보기 번호 숫자 하나만 (③ → 3). 보기에 적힌 값(-6 등)을 쓰지 않습니다.",
   "   - 단답형은 값만 (x=3 → 3). 부등식·식 자체가 답이면 그대로 (-1≤x≤3).",
-  "   - 수식은 키보드 글자로: 지수 x^2, 분수 3/4, 근호 2√3·√(x+1), 부등호 ≤ ≥ ≠, π. LaTeX($, \\frac, \\sqrt)는 쓰지 않습니다.",
+  "   - 수식은 키보드 글자로: 지수 x^2, 아래 첨자 log_3(20)·a_n, 분수 3/4, 근호 2√3·√(x+1), 부등호 ≤ ≥ ≠, π. LaTeX($, \\frac, \\sqrt)는 쓰지 않습니다.",
   "   - 다른 표기도 정답으로 인정하려면 | 로 구분합니다 (-1/2|-0.5).",
   '   - 정답에 쉼표가 있으면 칸 전체를 큰따옴표로 감쌉니다 ("-2, 1, 3").',
   "   - 증명처럼 한 값으로 쓸 수 없는 답은 비워 둡니다.",

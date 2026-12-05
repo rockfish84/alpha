@@ -200,11 +200,15 @@ test("LaTeX · sqrt() 표기를 사이트에서 치는 모양으로 바꾼다", 
     ["sqrt(3)", "√3"],
     ["2sqrt(x+1)", "2√(x+1)"],
     ["a<=b", "a≤b"],
+    ["\\log_{3} 20", "log_3 20"],
+    ["\\log_{2}(x+1)", "log_2(x+1)"],
+    ["a_{n+1}", "a_(n+1)"],
   ];
   for (const [raw, want] of cases) assert.equal(tidyAnswer(raw), want, raw);
   // 학생이 키보드로 친 답과 같은 답으로 채점된다
   assert.ok(isAnswerCorrect("2√3", tidyAnswer("$2\\sqrt{3}$")));
   assert.ok(isAnswerCorrect("-1≤x≤3", tidyAnswer("-1 \\le x \\le 3")));
+  assert.ok(isAnswerCorrect("log₃20", tidyAnswer("$\\log_{3}20$")));
 });
 
 test("배점: 모두 있고 합이 100이면 그대로 쓰고, 아니면 회차 방식으로 100점 배분", () => {

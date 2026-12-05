@@ -633,7 +633,7 @@ function fitText(
   ctx.fillText(cut(ctx, text, max), x, y);
 }
 
-/* 답의 분수·지수를 캔버스에 수식 모양으로 그린다 (3/4 → 쌓인 분수, x^8 → 지수) */
+/* 답의 분수·지수·아래 첨자를 캔버스에 수식 모양으로 그린다 (3/4 → 쌓인 분수, x^8 → 지수, log_3 → 아래 첨자) */
 const SUP_SCALE = 0.7;
 const FRAC_SCALE = 0.8;
 
@@ -648,7 +648,7 @@ function measureMath(
     if (n.k === "text") {
       ctx.font = font(size);
       w += ctx.measureText(n.v).width;
-    } else if (n.k === "sup") {
+    } else if (n.k === "sup" || n.k === "sub") {
       w += measureMath(ctx, n.c, size * SUP_SCALE, font);
     } else {
       const s = size * FRAC_SCALE;
@@ -671,8 +671,9 @@ function paintMath(
       ctx.font = font(size);
       ctx.fillText(n.v, x, base);
       x += ctx.measureText(n.v).width;
-    } else if (n.k === "sup") {
-      paintMath(ctx, n.c, x, base - size * 0.38, size * SUP_SCALE, font);
+    } else if (n.k === "sup" || n.k === "sub") {
+      const lift = n.k === "sup" ? -size * 0.38 : size * 0.2;
+      paintMath(ctx, n.c, x, base + lift, size * SUP_SCALE, font);
       x += measureMath(ctx, n.c, size * SUP_SCALE, font);
     } else {
       const s = size * FRAC_SCALE;

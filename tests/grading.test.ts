@@ -299,6 +299,36 @@ test("위첨자·분수 표기와 직접 친 표기는 같은 답", () => {
   assert.ok(!isAnswerCorrect("2^n+1", "2ⁿ⁺¹"));
 });
 
+test("아래 첨자: _ 다음 글자는 아래 첨자, 이어 치는 숫자도 첨자", () => {
+  assert.equal(typeIn("log_3(20)"), "log₃(20)");
+  assert.equal(typeIn("log_10(100)"), "log₁₀(100)");
+  assert.equal(typeIn("log_2 8"), "log₂ 8");
+  assert.equal(typeIn("a_n+1"), "aₙ+1");
+  // 괄호를 닫으면 통째로 아래 첨자, 아래 첨자로 못 쓰는 글자가 있으면 그대로
+  assert.equal(typeIn("a_(n+1)"), "aₙ₊₁");
+  assert.equal(typeIn("log_(x+1)5"), "logₓ₊₁5");
+  assert.equal(typeIn("log_b"), "log_b");
+  assert.equal(typeIn("log_(b+1)"), "log_(b+1)");
+  // 지수와 섞여도 서로 끼어들지 않는다
+  assert.equal(typeIn("x_1^2"), "x₁²");
+  assert.equal(typeIn("2^10"), "2¹⁰");
+});
+
+test("아래 첨자 표기와 직접 친 표기는 같은 답", () => {
+  for (const raw of ["log_3(20)", "log_10(100)", "a_(n+1)", "log_(x+1)5", "x_1^2", "log_2 8"]) {
+    assert.ok(isAnswerCorrect(typeIn(raw), raw), raw);
+    assert.ok(isAnswerCorrect(raw, typeIn(raw)), raw);
+  }
+  assert.ok(isAnswerCorrect("log₃(20)", "log3(20)"));
+  assert.ok(isAnswerCorrect("log_(3)(20)", "log₃(20)"));
+  assert.ok(isAnswerCorrect("log₂8", "log_2 8"));
+  // 예전처럼 a₁ 과 a1 도 같은 답
+  assert.ok(isAnswerCorrect("a₁", "a1"));
+  assert.ok(isAnswerCorrect("a_1", "a₁"));
+  assert.ok(!isAnswerCorrect("log₃(20)", "log₂(20)"));
+  assert.ok(!isAnswerCorrect("log_(x+1)5", "log_(x-1)5"));
+});
+
 test("문제 형태는 보기 수로 구분한다 (0 = 단답형)", () => {
   assert.equal(isMultipleChoice(q({ no: 1, choices: 5 })), true);
   assert.equal(isMultipleChoice(q({ no: 1, choices: 0 })), false);

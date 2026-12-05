@@ -338,7 +338,7 @@ type MathInputProps = Omit<React.InputHTMLAttributes<HTMLInputElement>, "value" 
 /**
  * 답 입력칸 (약어 → 기호 자동 변환). 한 글자씩 칠 때만 바꾸고, 지우거나 붙여 넣을 때는
  * 그대로 둔다. 바뀐 직후 Backspace 를 누르면 친 그대로(x^8)로 되돌린다.
- * 칸을 벗어나 있을 때는 3/4 를 쌓인 분수로, x^8 을 지수로 그려 보여 준다.
+ * 칸을 벗어나 있을 때는 3/4 를 쌓인 분수로, x^8 을 지수로, log_3 을 아래 첨자로 그려 보여 준다.
  */
 function MathInput({
   value,
@@ -1028,11 +1028,14 @@ function AnswerKeyEditor({
         <div style={{ flexBasis: "100%", fontSize: 11.5, color: T.muted, lineHeight: 1.7 }}>
           <b style={{ color: T.sub }}>키보드로 입력</b> · 지수{" "}
           <b style={{ color: T.ink }}>x^8 → x⁸</b> · x^10 → x¹⁰ · x^-1 → x⁻¹ · 2^(n+1) → 2ⁿ⁺¹ ·
-          분수는 <b style={{ color: T.ink }}>3/4</b>, (n+1)/2, 1/x 처럼 쓰면 칸을 벗어날 때 분수
-          모양으로 보입니다 · {"<= ≤ · >= ≥ · != ≠ · +- ± · sqrt √ · inf ∞ · pi π"}
+          아래 첨자 <b style={{ color: T.ink }}>log_3(20) → log₃(20)</b> · log_10 → log₁₀ ·
+          a_(n+1) → aₙ₊₁ · 분수는 <b style={{ color: T.ink }}>3/4</b>, (n+1)/2, 1/x 처럼 쓰면 칸을
+          벗어날 때 분수 모양으로 보입니다 ·{" "}
+          {"<= ≤ · >= ≥ · != ≠ · +- ± · sqrt √ · inf ∞ · pi π"}
           <br />
-          지수로 바뀐 직후 <b style={{ color: T.ink }}>Backspace</b> 를 누르면 친 그대로(x^8)
-          되돌아갑니다. 어느 표기로 써도 채점은 같은 답으로 봅니다.
+          지수·아래 첨자로 바뀐 직후 <b style={{ color: T.ink }}>Backspace</b> 를 누르면 친
+          그대로(x^8) 되돌아갑니다. 밑 바로 뒤에 숫자가 오면 log_2 8 처럼 띄우거나 log_2(8) 처럼
+          괄호로 쓰세요. 어느 표기로 써도 채점은 같은 답으로 봅니다 (log₃(20) = log_3(20)).
         </div>
       </div>
 
@@ -2587,8 +2590,8 @@ export function AdminScores({
                 <div style={{ fontSize: 12.5, color: T.sub, marginBottom: 10, lineHeight: 1.6 }}>
                   <b>Enter</b> 다음 학생 · <b>← →</b> 문항 이동 · <b>↑ ↓</b> 학생 이동 ·
                   <b> Ctrl+Enter</b> 정답 채우기 · <b>Ctrl+\</b> 안 푸는 문항 표시/해제 ·
-                  지수 <b>x^8 → x⁸</b> (바로 Backspace 로 되돌리기) · 분수 <b>3/4</b> 는 칸을
-                  벗어나면 분수 모양
+                  지수 <b>x^8 → x⁸</b> · 아래 첨자 <b>log_3 → log₃</b> (바로 Backspace 로 되돌리기) ·
+                  분수 <b>3/4</b> 는 칸을 벗어나면 분수 모양
                   <div style={{ marginTop: 2 }}>
                     입력하면 자동 저장되고 점수가 바로 채점됩니다. 미응시 학생은 비워 두고,
                     <b> 그 학생만 안 푸는 문항</b>은 Ctrl+\ 로 표시하면 만점에서 빠져

@@ -26,6 +26,13 @@ function Nodes({ nodes }: { nodes: MathNode[] }) {
             </sup>
           );
         }
+        if (n.k === "sub") {
+          return (
+            <sub key={i} style={{ fontSize: "0.72em", lineHeight: 0, verticalAlign: "-0.28em" }}>
+              <Nodes nodes={n.c} />
+            </sub>
+          );
+        }
         return (
           <span key={i} style={fracBox}>
             <span style={{ padding: "0 0.15em" }}>
@@ -41,7 +48,7 @@ function Nodes({ nodes }: { nodes: MathNode[] }) {
   );
 }
 
-/** 답을 수식 모양으로 보여 준다. 3/4 → 쌓인 분수, x^8 · x⁸ → 지수. */
+/** 답을 수식 모양으로 보여 준다. 3/4 → 쌓인 분수, x^8 · x⁸ → 지수, log_3 · log₃ → 아래 첨자. */
 export function MathText({ text, style }: { text: string; style?: React.CSSProperties }) {
   const nodes = useMemo(() => parseMath(text), [text]);
   return (

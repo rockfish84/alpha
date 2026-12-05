@@ -2,11 +2,17 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { hasMath, parseMath, type MathNode } from "../lib/math-format";
 
-/** 구조를 읽기 쉬운 글자로: 분수 [분자|분모], 지수 ^{…} */
+/** 구조를 읽기 쉬운 글자로: 분수 [분자|분모], 지수 ^{…}, 아래 첨자 _{…} */
 const show = (nodes: MathNode[]): string =>
   nodes
     .map((n) =>
-      n.k === "text" ? n.v : n.k === "sup" ? `^{${show(n.c)}}` : `[${show(n.n)}|${show(n.d)}]`
+      n.k === "text"
+        ? n.v
+        : n.k === "sup"
+        ? `^{${show(n.c)}}`
+        : n.k === "sub"
+        ? `_{${show(n.c)}}`
+        : `[${show(n.n)}|${show(n.d)}]`
     )
     .join("");
 const fmt = (s: string) => show(parseMath(s));
@@ -49,4 +55,23 @@ test("분수·지수가 아니면 글자 그대로", () => {
     assert.equal(fmt(s), s);
     assert.equal(hasMath(parseMath(s)), false, s);
   }
+});
+
+test("아래 첨자: log_3 · log₃ · a_n · a_(n+1)", () => {
+  assert.equal(fmt("log_3(20)"), "log_{3}(20)");
+  assert.equal(fmt("log₃(20)"), "log_{3}(20)");
+  assert.equal(fmt("log_10 100"), "log_{10} 100");
+  assert.equal(fmt("log₁₀100"), "log_{10}100");
+  assert.equal(fmt("a_n+1"), "a_{n}+1");
+  assert.equal(fmt("a_(n+1)"), "a_{n+1}");
+  assert.equal(fmt("aₙ₊₁"), "a_{n+1}");
+  assert.equal(fmt("log_b a"), "log_{b} a");
+  // 분수 · 지수와 함께
+  assert.equal(fmt("log_2 3/4"), "log_{2} [3|4]");
+  assert.equal(fmt("1/log_3(2)"), "[1|log_{3}(2)]");
+  assert.equal(fmt("x_1^2"), "x_{1}^{2}");
+  assert.equal(fmt("x₁²"), "x_{1}^{2}");
+  assert.equal(hasMath(parseMath("log_3")), true);
+  // 밑줄만 있으면 글자 그대로
+  assert.equal(fmt("a_"), "a_");
 });

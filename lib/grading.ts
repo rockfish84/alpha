@@ -237,7 +237,7 @@ export function pointsGap(questions: TestQuestion[]): number {
 
 const FULLWIDTH_OFFSET = 0xfee0;
 
-/* ---------- 위첨자(지수) · 분수 글자 ---------- */
+/* ---------- 위첨자(지수) · 아래 첨자 · 분수 글자 ---------- */
 /** 지수로 쓸 수 있는 위첨자. (q 는 위첨자 글자가 없다) */
 const SUPERSCRIPT: Record<string, string> = {
   "0": "⁰", "1": "¹", "2": "²", "3": "³", "4": "⁴",
@@ -247,16 +247,25 @@ const SUPERSCRIPT: Record<string, string> = {
   j: "ʲ", k: "ᵏ", l: "ˡ", m: "ᵐ", n: "ⁿ", o: "ᵒ", p: "ᵖ", r: "ʳ", s: "ˢ",
   t: "ᵗ", u: "ᵘ", v: "ᵛ", w: "ʷ", x: "ˣ", y: "ʸ", z: "ᶻ",
 };
+/** 아래 첨자(log₃ 의 밑, aₙ 의 첨자). 유니코드에 아래 첨자가 있는 글자만 (b·c·d … 는 없다) */
+const SUBSCRIPT: Record<string, string> = {
+  "0": "₀", "1": "₁", "2": "₂", "3": "₃", "4": "₄",
+  "5": "₅", "6": "₆", "7": "₇", "8": "₈", "9": "₉",
+  "+": "₊", "-": "₋",
+  a: "ₐ", e: "ₑ", h: "ₕ", i: "ᵢ", j: "ⱼ", k: "ₖ", l: "ₗ", m: "ₘ", n: "ₙ",
+  o: "ₒ", p: "ₚ", r: "ᵣ", s: "ₛ", t: "ₜ", u: "ᵤ", v: "ᵥ", x: "ₓ",
+};
 const SUPERSCRIPT_DIGITS = "⁰¹²³⁴⁵⁶⁷⁸⁹";
 const SUBSCRIPT_DIGITS = "₀₁₂₃₄₅₆₇₈₉";
 /** 유니코드 분수 빗금 (³⁄₄). 이렇게 저장된 답도 3/4 와 같은 답으로 본다. */
 const FRACTION_SLASH = "⁄";
 const PLAIN_OF: Record<string, string> = {
   ...Object.fromEntries(Object.entries(SUPERSCRIPT).map(([k, v]) => [v, k])),
-  ...Object.fromEntries([...SUBSCRIPT_DIGITS].map((c, i) => [c, String(i)])),
-  "⁽": "(", "⁾": ")", "⁼": "=",
+  ...Object.fromEntries(Object.entries(SUBSCRIPT).map(([k, v]) => [v, k])),
+  "⁽": "(", "⁾": ")", "⁼": "=", "₍": "(", "₎": ")", "₌": "=",
 };
 const SUPERSCRIPT_CHARS = Object.values(SUPERSCRIPT).join("") + "⁽⁾⁼";
+const SUBSCRIPT_CHARS = Object.values(SUBSCRIPT).join("") + "₍₎₌";
 const VULGAR_FRACTIONS: Record<string, string> = {
   "½": "1/2", "⅓": "1/3", "⅔": "2/3", "¼": "1/4", "¾": "3/4",
   "⅕": "1/5", "⅖": "2/5", "⅗": "3/5", "⅘": "4/5", "⅙": "1/6", "⅚": "5/6",
@@ -265,25 +274,27 @@ const VULGAR_FRACTIONS: Record<string, string> = {
 const toPlain = (s: string) => [...s].map((c) => PLAIN_OF[c] ?? c).join("");
 const isDigit = (c: string | undefined) => !!c && c >= "0" && c <= "9";
 
+/** 한 글자·정수 첨자는 그대로, 여러 글자면 괄호로 묶는다 (2ⁿ⁺¹ → 2^(n+1), aₙ₊₁ → a_(n+1)) */
+function scriptGroup(plain: string): string {
+  const simple = /^-?(\d+|[a-z])$/i.test(plain) || /^\(.*\)$/.test(plain);
+  return simple ? plain : `(${plain})`;
+}
+
 /**
- * 위첨자·분수 글자를 보통 표기로 펼친다. x⁸ → x^8, 2ⁿ⁺¹ → 2^(n+1), ³⁄₄ → 3/4.
- * 직접 친 x^8, 3/4 와 같은 답으로 보기 위해서다.
+ * 위첨자·아래 첨자·분수 글자를 보통 표기로 펼친다. x⁸ → x^8, 2ⁿ⁺¹ → 2^(n+1),
+ * log₃ → log_3, ³⁄₄ → 3/4. 직접 친 x^8, log_3, 3/4 와 같은 답으로 보기 위해서다.
  */
 function expandScripts(text: string): string {
   const supRun = new RegExp(`[${SUPERSCRIPT_CHARS}]+`, "g");
+  const subRun = new RegExp(`[${SUBSCRIPT_CHARS}]+`, "g");
   return text
     .replace(/[½⅓⅔¼¾⅕⅖⅗⅘⅙⅚⅐⅛⅜⅝⅞⅑⅒]/g, (c) => VULGAR_FRACTIONS[c])
     .replace(
       new RegExp(`([${SUPERSCRIPT_DIGITS}]*)${FRACTION_SLASH}([${SUBSCRIPT_DIGITS}]*)`, "g"),
       (_, num: string, den: string) => `${toPlain(num)}/${toPlain(den)}`
     )
-    .replace(new RegExp(`[${SUBSCRIPT_DIGITS}]`, "g"), toPlain)
-    .replace(supRun, (run) => {
-      const plain = toPlain(run);
-      // 한 글자·정수 지수는 그대로, 여러 글자면 괄호로 묶는다 (2ⁿ⁺¹ → 2^(n+1))
-      const simple = /^-?(\d+|[a-z])$/i.test(plain) || /^\(.*\)$/.test(plain);
-      return `^${simple ? plain : `(${plain})`}`;
-    });
+    .replace(subRun, (run) => `_${scriptGroup(toPlain(run))}`)
+    .replace(supRun, (run) => `^${scriptGroup(toPlain(run))}`);
 }
 
 /**
@@ -324,7 +335,11 @@ export function normalizeAnswer(value: unknown): string {
     .toLowerCase()
     .replace(/\^{2,}/g, "^")
     // x^(-1) · x^(10) 처럼 괄호가 필요 없는 지수는 괄호를 뗀다 (x⁻¹ 과 같은 답)
-    .replace(/\^\((-?(?:\d+|[a-z]))\)/g, "^$1");
+    .replace(/\^\((-?(?:\d+|[a-z]))\)/g, "^$1")
+    // 아래 첨자는 표시만 다를 뿐이라 _ 를 떼고 본다
+    // (log₃(20) = log_3(20) = log3(20), a₁ = a_1 = a1, aₙ₊₁ = a_(n+1))
+    .replace(/_+\((-?(?:\d+|[a-z]))\)/g, "$1")
+    .replace(/_+/g, "");
 }
 
 /* ============================== 수식 입력 도우미 ============================== */
@@ -334,9 +349,10 @@ export const MATH_SYMBOLS: { group: string; items: string[] }[] = [
   { group: "집합·기타", items: ["⊂", "⊆", "∈", "∉", "∪", "∩", "∅", "π", "°", "→"] },
 ];
 
-/** 지수·분수 버튼. ^ 나 / 를 넣고, 이어 치는 글자가 위첨자·분모가 된다. */
+/** 지수·아래 첨자·분수 버튼. ^ · _ · / 를 넣고, 이어 치는 글자가 위첨자·아래 첨자·분모가 된다. */
 export const MATH_SCRIPT_KEYS: { label: string; insert: string; title: string }[] = [
   { label: "xⁿ", insert: "^", title: "지수: 누른 뒤 숫자·문자를 치세요 (x → x⁸)" },
+  { label: "xₙ", insert: "_", title: "아래 첨자: 누른 뒤 숫자·문자를 치세요 (log → log₃, a → aₙ)" },
   { label: "a/b", insert: "/", title: "분수: 3/4 처럼 / 로 쓰면 칸을 벗어날 때 분수 모양으로 보입니다" },
 ];
 
@@ -356,9 +372,11 @@ export const MATH_SHORTCUTS: [string, string][] = [
 ];
 
 /**
- * 커서 바로 앞에서 방금 친 글자를 보고 지수 모양으로 바꾼다.
+ * 커서 바로 앞에서 방금 친 글자를 보고 지수 · 아래 첨자 모양으로 바꾼다.
  *  - x^8 → x⁸, 이어 치는 숫자도 지수 (x^10 → x¹⁰, x^-1 → x⁻¹, x^-n → x⁻ⁿ)
  *  - 2^(n+1) → 2ⁿ⁺¹ (괄호를 닫는 순간. 위첨자로 못 쓰는 글자가 있으면 그대로)
+ *  - log_3 → log₃, 이어 치는 숫자도 첨자 (log_10 → log₁₀), a_(n+1) → aₙ₊₁
+ *    (아래 첨자로 못 쓰는 글자는 log_b 처럼 그대로 두고, 보여 줄 때 아래 첨자로 그린다)
  * 분수는 3/4 그대로 두고, 보여 줄 때 쌓인 분수로 그린다 (lib/math-format).
  */
 function applyScriptShortcut(head: string): string | null {
@@ -366,13 +384,27 @@ function applyScriptShortcut(head: string): string | null {
   const prev = head[head.length - 2];
   const body = head.slice(0, -1);
 
-  // 2^(n+1) : 괄호를 닫으면 안쪽을 통째로 위첨자로
+  // 2^(n+1) · a_(n+1) : 괄호를 닫으면 안쪽을 통째로 위첨자 · 아래 첨자로
   if (typed === ")") {
-    const m = head.match(/\^\(([^()]+)\)$/);
-    if (m && [...m[1]].every((c) => SUPERSCRIPT[c])) {
-      const sup = [...m[1]].map((c) => SUPERSCRIPT[c]).join("");
-      return head.slice(0, head.length - m[0].length) + sup;
+    for (const [mark, map] of [
+      ["^", SUPERSCRIPT],
+      ["_", SUBSCRIPT],
+    ] as const) {
+      const m = head.match(new RegExp(`\\${mark}\\(([^()]+)\\)$`));
+      if (m && [...m[1]].every((c) => map[c])) {
+        const script = [...m[1]].map((c) => map[c]).join("");
+        return head.slice(0, head.length - m[0].length) + script;
+      }
     }
+  }
+  // 아래 첨자 이어 쓰기: log₁ 다음 숫자 → log₁₀ (숫자로만 된 첨자일 때만. logₓ₊₁ 뒤의 5 는 진수)
+  const subTail = body.match(new RegExp(`[${SUBSCRIPT_CHARS}]+$`))?.[0] ?? "";
+  if (isDigit(typed) && subTail && [...subTail].every((c) => SUBSCRIPT_DIGITS.includes(c))) {
+    return body + SUBSCRIPT[typed];
+  }
+  // 아래 첨자 시작: _ 다음 숫자·문자 한 글자 (log_3 → log₃, a_n → aₙ)
+  if (prev === "_" && SUBSCRIPT[typed] && /[0-9a-z]/.test(typed)) {
+    return body.slice(0, -1) + SUBSCRIPT[typed];
   }
   // 지수 이어 쓰기: x¹ 다음 숫자 → x¹⁰, x⁻ 다음 숫자·문자 → x⁻¹, x⁻ⁿ
   if (

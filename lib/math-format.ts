@@ -1,9 +1,11 @@
-// 답 표시용 수식 해석. 3/4 → 분수, x^8 · x⁸ → 지수. 보여 주기만 하고 채점과는 무관하다.
+// 답 표시용 수식 해석. 3/4 → 분수, x^8 · x⁸ → 지수, log_3 · log₃ → 아래 첨자.
+// 보여 주기만 하고 채점과는 무관하다.
 // (서버 전용 모듈을 import 하지 않음 → 클라이언트·캔버스 공용)
 
 export type MathNode =
   | { k: "text"; v: string }
   | { k: "sup"; c: MathNode[] }
+  | { k: "sub"; c: MathNode[] }
   | { k: "frac"; n: MathNode[]; d: MathNode[] };
 
 const SUP_PLAIN: Record<string, string> = {
@@ -15,15 +17,22 @@ const SUP_PLAIN: Record<string, string> = {
   "ʳ": "r", "ˢ": "s", "ᵗ": "t", "ᵘ": "u", "ᵛ": "v", "ʷ": "w", "ˣ": "x", "ʸ": "y", "ᶻ": "z",
 };
 const SUB_DIGITS = "₀₁₂₃₄₅₆₇₈₉";
+const SUB_PLAIN: Record<string, string> = {
+  ...Object.fromEntries([...SUB_DIGITS].map((c, i) => [c, String(i)])),
+  "₊": "+", "₋": "-", "₌": "=", "₍": "(", "₎": ")",
+  "ₐ": "a", "ₑ": "e", "ₕ": "h", "ᵢ": "i", "ⱼ": "j", "ₖ": "k", "ₗ": "l", "ₘ": "m", "ₙ": "n",
+  "ₒ": "o", "ₚ": "p", "ᵣ": "r", "ₛ": "s", "ₜ": "t", "ᵤ": "u", "ᵥ": "v", "ₓ": "x",
+};
 const VULGAR: Record<string, string> = {
   "½": "1/2", "⅓": "1/3", "⅔": "2/3", "¼": "1/4", "¾": "3/4",
   "⅕": "1/5", "⅖": "2/5", "⅗": "3/5", "⅘": "4/5", "⅙": "1/6", "⅚": "5/6",
   "⅐": "1/7", "⅛": "1/8", "⅜": "3/8", "⅝": "5/8", "⅞": "7/8", "⅑": "1/9", "⅒": "1/10",
 };
 /** 분수의 분자·분모가 될 수 있는 글자 (숫자·문자·√·π 등). 나머지(+ - = ≤ , 공백 …)는 경계. */
-const OPERAND = /[0-9A-Za-z.√πθαβγδλμσφω∞°′'!₀-₉]/;
+const OPERAND = /[0-9A-Za-z.√πθαβγδλμσφω∞°′'!]/;
 
 const isSup = (c: string) => c in SUP_PLAIN;
+const isSub = (c: string) => c in SUB_PLAIN;
 
 type Item =
   | { k: "atom"; nodes: MathNode[]; inner?: MathNode[]; digits?: boolean }
@@ -71,11 +80,31 @@ function tokenize(s: string): Item[] {
         continue;
       }
     }
-    if (isSup(c)) {
+    if (c === "_") {
+      // log_3 · log_10 · a_n · log_(x+1)
+      const rest = s.slice(i + 1);
+      if (rest[0] === "(") {
+        const j = closing(rest, 0);
+        if (j > 0) {
+          items.push({ k: "atom", nodes: [{ k: "sub", c: parseMath(rest.slice(1, j)) }] });
+          i += j + 2;
+          continue;
+        }
+      }
+      const m = rest.match(/^-?(?:\d+|[A-Za-z])/);
+      if (m) {
+        items.push({ k: "atom", nodes: [{ k: "sub", c: [{ k: "text", v: m[0] }] }] });
+        i += 1 + m[0].length;
+        continue;
+      }
+    }
+    if (isSup(c) || isSub(c)) {
+      const same = isSup(c) ? isSup : isSub;
+      const plainOf = isSup(c) ? SUP_PLAIN : SUB_PLAIN;
       let j = i;
-      while (j < s.length && isSup(s[j])) j++;
-      const plain = [...s.slice(i, j)].map((x) => SUP_PLAIN[x]).join("");
-      items.push({ k: "atom", nodes: [{ k: "sup", c: parseMath(plain) }] });
+      while (j < s.length && same(s[j])) j++;
+      const plain = [...s.slice(i, j)].map((x) => plainOf[x]).join("");
+      items.push({ k: "atom", nodes: [{ k: isSup(c) ? "sup" : "sub", c: parseMath(plain) }] });
       i = j;
       continue;
     }
@@ -93,7 +122,14 @@ function tokenize(s: string): Item[] {
       continue;
     }
     let j = i + 1;
-    while (j < s.length && !OPERAND.test(s[j]) && !"(^/".includes(s[j]) && !isSup(s[j])) j++;
+    while (
+      j < s.length &&
+      !OPERAND.test(s[j]) &&
+      !"(^_/".includes(s[j]) &&
+      !isSup(s[j]) &&
+      !isSub(s[j])
+    )
+      j++;
     items.push({ k: "op", v: s.slice(i, j) });
     i = j;
   }
@@ -121,6 +157,7 @@ function merge(nodes: MathNode[]): MathNode[] {
  *  - 3/4, -12/5, (n+1)/2, √3/2, 1/x, 1/(x+1) → 분수 (괄호 하나로 된 분자·분모는 괄호를 뗀다)
  *  - 3/4x 처럼 숫자 분모 뒤에 문자가 붙으면 (3/4)x 로 본다
  *  - x^8, x^-1, x^(n+1), x⁸ → 지수
+ *  - log_3, log_10, a_n, a_(n+1), log₃, aₙ₊₁ → 아래 첨자
  *  - ³⁄₄, ½ 같은 유니코드 분수도 분수로 보여 준다
  */
 export function parseMath(input: string): MathNode[] {
@@ -188,6 +225,8 @@ export function mathToPlain(nodes: MathNode[]): string {
         ? n.v
         : n.k === "sup"
         ? `^${mathToPlain(n.c)}`
+        : n.k === "sub"
+        ? `_${mathToPlain(n.c)}`
         : `${mathToPlain(n.n)}/${mathToPlain(n.d)}`
     )
     .join("");
