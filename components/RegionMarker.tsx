@@ -163,6 +163,17 @@ export function RegionMarker({
     }
   }, [pages]);
 
+  // 한 문항이 여러 조각(다음 단·다음 쪽)으로 이어질 때 두 번째 조각부터 "이어짐"으로 표시한다
+  const continuedRects = useMemo(() => {
+    const seen = new Set<number>();
+    const out = new Set<number>();
+    groupRects.forEach((r, i) => {
+      if (seen.has(r.group)) out.add(i);
+      seen.add(r.group);
+    });
+    return out;
+  }, [groupRects]);
+
   const selected = starts.size;
   // 문항이 상자(카드) 하나에 하나씩 든 시험지는 상자를 그대로 문항으로 쓴다.
   const cardMode = hasCards(pages);
@@ -185,9 +196,10 @@ export function RegionMarker({
         {cardMode ? (
           <>
             문항이 <b>상자 하나에 하나씩</b> 들어 있는 시험지로 인식했습니다. 상자를 그대로
-            문항 범위로 저장하며, 머리말·바닥글은 들어가지 않습니다. 문항이 아닌 상자가
-            섞였으면 <b>눌러서 빼면</b> 됩니다 (뺀 상자는 회색으로 보이고, 번호가 다시
-            매겨집니다).
+            문항 범위로 저장하며, 머리말·바닥글은 들어가지 않습니다. 해설이 다음 쪽 상자로
+            이어지면(같은 번호 · "계속") <b>앞 문항에 자동으로 이어 붙입니다</b>. 잘못 잡혔으면
+            상자를 눌러 <b>새 문항 ↔ 앞 문항에 이어 붙이기</b>를 바꾸고, 문항이 아닌 상자는
+            오른쪽 위 <b>×</b> 로 빼세요 (번호가 다시 매겨집니다).
           </>
         ) : (
           <>
@@ -254,8 +266,9 @@ export function RegionMarker({
             >
               {/* 저장될 문항 영역 (잘리는 부분 없이 보이는 그대로 저장된다) */}
               {groupRects
-                .filter((r) => r.page === p.page)
-                .map((r, i) => (
+                .map((r, i) => ({ r, cont: continuedRects.has(i) }))
+                .filter(({ r }) => r.page === p.page)
+                .map(({ r, cont }, i) => (
                   <div
                     key={`g${i}`}
                     style={{
@@ -294,6 +307,7 @@ export function RegionMarker({
                       }}
                     >
                       {questionNos[r.group] ?? "?"}
+                      {cont && " 이어짐"}
                     </span>
                   </div>
                 ))}
@@ -311,15 +325,17 @@ export function RegionMarker({
                   return (
                     <React.Fragment key={id}>
                       <button
-                        onClick={() => (cardMode ? toggleExcluded(id) : toggle(id))}
-                        disabled={!cardMode && off}
+                        onClick={() => toggle(id)}
+                        disabled={off}
                         title={
-                          cardMode
-                            ? off
-                              ? "뺀 상자 (눌러서 되돌리기)"
-                              : "문항이 아니면 눌러서 빼기"
-                            : off
-                            ? "삭제한 블록 (× 를 눌러 되돌리기)"
+                          off
+                            ? cardMode
+                              ? "뺀 상자 (× 를 눌러 되돌리기)"
+                              : "삭제한 블록 (× 를 눌러 되돌리기)"
+                            : cardMode
+                            ? on
+                              ? "앞 문항에 이어 붙이기 (두 쪽에 걸친 해설)"
+                              : "새 문항으로 시작"
                             : on
                             ? "이 문항 시작 해제"
                             : "여기서 새 문항 시작"
@@ -343,10 +359,16 @@ export function RegionMarker({
                       />
                       <button
                         onClick={() => toggleExcluded(id)}
-                        title={off ? "이 블록 되살리기" : "이 블록 삭제 (문항에서 제외)"}
+                        title={
+                          off
+                            ? cardMode
+                              ? "이 상자 되살리기"
+                              : "이 블록 되살리기"
+                            : cardMode
+                            ? "이 상자 빼기 (문항이 아님)"
+                            : "이 블록 삭제 (문항에서 제외)"
+                        }
                         style={{
-                          // 카드형은 상자 자체를 눌러서 빼므로 × 배지를 쓰지 않는다
-                          display: cardMode ? "none" : undefined,
                           position: "absolute",
                           left: `calc(${left + w}% - 9px)`,
                           top: `calc(${top}% - 9px)`,

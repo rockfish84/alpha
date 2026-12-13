@@ -5,11 +5,14 @@ import {
   autoSelectStarts,
   blockId,
   buildRegions,
+  continuesCard,
   detectCards,
   hasCards,
   headerBottom,
+  labelCards,
   regionRectsFor,
   type DetectedBlock,
+  type DetectedCard,
   type DetectedPage,
 } from "../lib/pdf-extract";
 
@@ -226,6 +229,108 @@ test("카드형에서 문항이 아닌 상자는 지울 수 있다", () => {
     regions.map((r) => r.rects[0].x),
     [29, 29, 301]
   );
+});
+
+/* ---------- 해설이 두 쪽에 걸친 문항 (공통수학 심화 해설지 14번) ----------
+   해설지는 한 쪽에 상자가 1~2개이고, 14번 해설이 길어 다음 쪽에 같은 번호의 상자가
+   "풀이(계속)" 과 함께 한 번 더 나온다. 글자 좌표는 실제 PDF 글자 레이어에서 읽은 값. */
+const solutionCard: DetectedCard = { x: 37, y: 101, w: 530, h: 712 };
+const solutionPage = (page: number, cards: DetectedCard[]): DetectedPage => ({
+  page,
+  width: 596,
+  height: 842,
+  cards,
+  columns: [
+    {
+      x0: 0,
+      x1: 596,
+      blocks: cards.map((c) => block(c.y, c.y + c.h, true, c.x, c.x + c.w)),
+    },
+  ],
+});
+/** 13·14·14(계속)·15 번 상자가 한 쪽씩 */
+const twoPageSolution = () => [
+  solutionPage(11, [{ ...solutionCard, label: "13" }]),
+  solutionPage(12, [{ ...solutionCard, label: "14" }]),
+  solutionPage(13, [{ ...solutionCard, label: "14", continued: true }]),
+  solutionPage(14, [{ ...solutionCard, label: "15" }]),
+];
+
+test("상자 왼쪽 위 번호와 '계속' 표시를 글자 레이어에서 읽는다 (본문 속 숫자는 번호로 보지 않는다)", () => {
+  const [top, bottom] = labelCards(
+    [
+      { x: 37, y: 101, w: 530, h: 330 },
+      { x: 37, y: 462, w: 530, h: 330 },
+    ],
+    [
+      { str: "공통수학 II · 도형의 이동 심화 해설", x: 42, y: 41 }, // 머리말 (상자 밖)
+      { str: "8", x: 62, y: 128 }, // 위 상자 번호 배지
+      { str: "정답", x: 294, y: 139 },
+      { str: "3", x: 96, y: 173 }, // 위 상자 본문 속 숫자
+      { str: "9", x: 62, y: 488 }, // 아래 상자 번호 배지
+      { str: "풀이(계속)", x: 294, y: 562 },
+      { str: "7 / 14", x: 537, y: 818 }, // 바닥글 쪽번호 (상자 밖)
+    ]
+  );
+  assert.deepEqual([top.label, top.continued], ["8", undefined]);
+  assert.deepEqual([bottom.label, bottom.continued], ["9", true]);
+});
+
+test("같은 번호가 이어지면 앞 문항, 번호가 다르면 '계속'이 있어도 새 문항, 번호가 없으면 '계속'으로 판단", () => {
+  assert.equal(continuesCard({ ...solutionCard, label: "14" }, { ...solutionCard, label: "14" }), true);
+  assert.equal(
+    continuesCard({ ...solutionCard, label: "14" }, { ...solutionCard, label: "15", continued: true }),
+    false
+  );
+  assert.equal(continuesCard(solutionCard, { ...solutionCard, continued: true }), true);
+  assert.equal(continuesCard(solutionCard, solutionCard), false);
+  assert.equal(continuesCard(undefined, { ...solutionCard, label: "1" }), false);
+});
+
+test("해설이 두 쪽에 걸친 문항은 두 상자가 한 문항이 되고, 뒤 번호가 밀리지 않는다", () => {
+  const pages = twoPageSolution();
+  const starts = autoSelectStarts(pages, 3, new Set());
+  assert.equal(starts.size, 3, "상자 4개 · 문항 3개");
+  assert.equal(starts.has(blockId(13, 0, 0)), false, "14 (계속) 상자는 새 문항이 아니다");
+
+  const regions = buildRegions(pages, starts, [13, 14, 15], "solution", "f1");
+  assert.deepEqual(
+    regions.map((r) => [r.no, r.rects.map((x) => x.page)]),
+    [
+      [13, [11]],
+      [14, [12, 13]],
+      [15, [14]],
+    ]
+  );
+});
+
+test("글자 레이어가 없는 PDF도 상자를 '이어 붙이기'로 바꾸면 앞 문항에 붙는다", () => {
+  // 번호를 못 읽은 상자 4개 → 자동으로는 4문항
+  const pages = twoPageSolution().map((p) => ({
+    ...p,
+    cards: p.cards!.map(({ x, y, w, h }) => ({ x, y, w, h })),
+  }));
+  const starts = autoSelectStarts(pages, 3, new Set());
+  assert.equal(starts.size, 4);
+  // 문항 위치 확인 화면에서 13쪽 상자를 눌러 앞 문항에 이어 붙인 경우
+  starts.delete(blockId(13, 0, 0));
+  const regions = buildRegions(pages, starts, [13, 14, 15], "solution", "f1");
+  assert.deepEqual(
+    regions.map((r) => [r.no, r.rects.length]),
+    [
+      [13, 1],
+      [14, 2],
+      [15, 1],
+    ]
+  );
+});
+
+test("첫 상자는 이어 붙일 앞 문항이 없으므로 언제나 첫 문항이다", () => {
+  const pages = [solutionPage(1, [{ ...solutionCard, continued: true }])];
+  const starts = autoSelectStarts(pages, 1, new Set());
+  assert.deepEqual([...starts], [blockId(1, 0, 0)]);
+  const regions = buildRegions(pages, new Set(), [1], "solution", "f1");
+  assert.deepEqual(regions.map((r) => r.no), [1]);
 });
 
 /* ---------- 카드형 시험지 픽셀 인식 (합성 이미지) ----------

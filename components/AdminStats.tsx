@@ -43,8 +43,13 @@ import { Btn, Card, Empty, Pill, SectionTitle, Segmented, inputBase, lbl } from 
 // 점수 분포 5구간 (90~100 → 0~29). 높은 점수는 파랑, 가운데(50~69)는 회색, 낮은 점수는 주황·빨강으로
 // 갈라지는 팔레트 — 이웃한 칸끼리 색약(ΔE 14)·정상 시각(ΔE 16)에서도 분명히 갈린다.
 const DIST_COLORS = ["#244d9e", "#578bcd", "#afb1b5", "#e28339", "#c43922"];
-/** 비교용(반 평균) 보조 회색 — 흰 바탕 대비 3:1 */
+/** 추이 미니 그림의 선 (보조 회색, 흰 바탕 대비 3:1) */
 const CONTEXT = "#8792A7";
+/** 학생 점수 추이의 반 평균 — 학생(남색 실선)과 확실히 갈리는 주황 점선 (흰 바탕 대비 3.7:1) */
+const CLASS_AVG = "#D9622B";
+const AVG_DASH = "6 4";
+/** 학생 점수 추이의 반 최저~최고 범위 — 선이 묻히지 않게 아주 연하게 */
+const BAND = "#94A3B8";
 const GRID = "#E9EDF3";
 /** 최근 흐름 카드에 올릴 최소 변화 (점) */
 const MOMENTUM_MIN = 5;
@@ -167,7 +172,20 @@ const tipBox: React.CSSProperties = {
   minWidth: 140,
 };
 
-/** 말풍선 한 줄: 값이 먼저(굵게), 이름이 뒤 — 색은 옆의 짧은 선으로만 */
+/** 범례·말풍선의 색 표시 — 그림 속 모양 그대로 (실선 · 점선 · 범위 칸 · 막대 칸) */
+type KeyKind = "line" | "dash" | "band" | "box";
+function keyStyle(kind: KeyKind, color: string | undefined, width: number): React.CSSProperties {
+  const base: React.CSSProperties = { flexShrink: 0, boxSizing: "border-box" };
+  if (!color) return { ...base, width, height: 2.5 }; // 색 없는 줄도 값이 같은 자리에서 시작하게
+  if (kind === "line") return { ...base, width, height: 2.5, borderRadius: 2, background: color };
+  if (kind === "dash") return { ...base, width, height: 0, borderTop: `2.5px dashed ${color}` };
+  if (kind === "band") {
+    return { ...base, width: 12, height: 10, borderRadius: 3, background: `${color}33`, border: `1px solid ${color}66` };
+  }
+  return { ...base, width: 12, height: 10, borderRadius: 3, background: color };
+}
+
+/** 말풍선 한 줄: 값이 먼저(굵게), 이름이 뒤 — 색은 옆의 짧은 표시로만 */
 function TipRow({
   color,
   kind = "line",
@@ -175,22 +193,13 @@ function TipRow({
   label,
 }: {
   color?: string;
-  kind?: "line" | "box";
+  kind?: KeyKind;
   value: React.ReactNode;
   label: string;
 }) {
   return (
     <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
-      {/* 색이 없는 줄도 값이 같은 자리에서 시작하도록 빈 칸을 둔다 */}
-      <span
-        style={{
-          width: 12,
-          height: kind === "line" ? 2.5 : 10,
-          borderRadius: kind === "line" ? 2 : 3,
-          background: color ?? "transparent",
-          flexShrink: 0,
-        }}
-      />
+      <span style={{ ...keyStyle(kind, color, 12), width: 12 }} />
       <b style={{ color: T.ink, fontSize: 13.5, fontVariantNumeric: "tabular-nums" }}>{value}</b>
       <span>{label}</span>
     </div>
@@ -274,14 +283,8 @@ const tileGrid: React.CSSProperties = {
 };
 
 /* ============================== 범례 ============================== */
-type LegendKind = "line" | "band";
-const LEGEND_KEY: Record<LegendKind, React.CSSProperties> = {
-  line: { width: 16, height: 2.5, borderRadius: 2 },
-  band: { width: 12, height: 10, borderRadius: 3 },
-};
-
-/** 범례 — 표시는 그림 속 모양 그대로 (선은 선, 범위는 칸) */
-function Legend({ items }: { items: { label: string; color: string; kind: LegendKind }[] }) {
+/** 범례 — 표시는 그림 속 모양 그대로 (실선 · 점선 · 범위 칸) */
+function Legend({ items }: { items: { label: string; color: string; kind: KeyKind }[] }) {
   return (
     <div style={{ display: "flex", gap: 14, flexWrap: "wrap", alignItems: "center" }}>
       {items.map((it) => (
@@ -289,13 +292,7 @@ function Legend({ items }: { items: { label: string; color: string; kind: Legend
           key={it.label}
           style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5, color: T.sub }}
         >
-          <span
-            style={{
-              ...LEGEND_KEY[it.kind],
-              background: it.kind === "band" ? `${it.color}33` : it.color,
-              border: it.kind === "band" ? `1px solid ${it.color}55` : undefined,
-            }}
-          />
+          <span style={keyStyle(it.kind, it.color, 18)} />
           {it.label}
         </span>
       ))}
@@ -342,7 +339,8 @@ function TrendTooltip({ active, payload, student }: any) {
         />
       )}
       <TipRow
-        color={student ? CONTEXT : T.primary}
+        color={student ? CLASS_AVG : T.primary}
+        kind={student ? "dash" : "line"}
         value={p.avg != null ? `${p.avg}점` : "—"}
         label="반 평균"
       />
@@ -353,8 +351,8 @@ function TrendTooltip({ active, payload, student }: any) {
       )}
       {r.best != null && r.worst != null && (
         <TipRow
-          color={student ? `${CONTEXT}55` : `${T.primary}33`}
-          kind="box"
+          color={student ? BAND : T.primary}
+          kind="band"
           value={`${r.worst}~${r.best}점`}
           label="최저~최고"
         />
@@ -386,11 +384,12 @@ function endLabel(lastIndex: number) {
   };
 }
 
+// 빠진 회차(점수 없음)는 선을 잇지 않고 끊는다 — 점선은 '반 평균'이 쓰므로 학생 선에 섞지 않는다.
 // 차트에 넘기는 값은 고정해 둔다. recharts 는 자식 props 가 바뀌면 애니메이션을 처음부터 다시
 // 하므로, 렌더마다 새 객체를 넘기면 점·끝 값이 사라진 채 선이 중간에서 멈춰 보인다.
 const DOT = { r: 4, fill: T.primary, stroke: "#fff", strokeWidth: 2 };
 const ACTIVE_DOT = { ...DOT, r: 6 };
-const CONTEXT_DOT = { r: 4, fill: CONTEXT, stroke: "#fff", strokeWidth: 2 };
+const CLASS_AVG_DOT = { r: 4, fill: CLASS_AVG, stroke: "#fff", strokeWidth: 2 };
 const CHART_MARGIN = { top: 18, right: 26, left: -14, bottom: 4 };
 const X_PADDING = { left: 10, right: 10 };
 const Y_TICKS = [0, 20, 40, 60, 80, 100];
@@ -430,8 +429,8 @@ const TrendChart = React.memo(function TrendChart({
           type="monotone"
           dataKey="range"
           stroke="none"
-          fill={student ? CONTEXT : T.primary}
-          fillOpacity={student ? 0.16 : 0.1}
+          fill={student ? BAND : T.primary}
+          fillOpacity={student ? 0.13 : 0.1}
           activeDot={false}
           isAnimationActive={false}
         />
@@ -439,11 +438,11 @@ const TrendChart = React.memo(function TrendChart({
           <Line
             type="monotone"
             dataKey="avg"
-            stroke={CONTEXT}
+            stroke={CLASS_AVG}
             strokeWidth={2}
+            strokeDasharray={AVG_DASH}
             dot={false}
-            activeDot={CONTEXT_DOT}
-            connectNulls
+            activeDot={CLASS_AVG_DOT}
             isAnimationActive={false}
           />
         )}
@@ -454,7 +453,6 @@ const TrendChart = React.memo(function TrendChart({
           strokeWidth={2.5}
           dot={DOT}
           activeDot={ACTIVE_DOT}
-          connectNulls
           label={label}
           isAnimationActive={false}
         />
@@ -1317,14 +1315,14 @@ function StudentView({
           <div>
             <div style={cardTitle}>점수 추이</div>
             <div style={cardSub}>
-              100점 환산 · {student.name} 학생이 다닌 기간의 회차 (빠진 회차는 선을 이어 그립니다)
+              100점 환산 · {student.name} 학생이 다닌 기간의 회차 · 빠진 회차는 선을 끊어 표시합니다
             </div>
           </div>
           <Legend
             items={[
               { label: student.name, color: T.primary, kind: "line" },
-              { label: "반 평균", color: CONTEXT, kind: "line" },
-              { label: "반 최저~최고", color: CONTEXT, kind: "band" },
+              { label: "반 평균", color: CLASS_AVG, kind: "dash" },
+              { label: "반 최저~최고", color: BAND, kind: "band" },
             ]}
           />
         </div>

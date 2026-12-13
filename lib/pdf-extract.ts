@@ -120,6 +120,56 @@ export interface DetectedCard {
   y: number;
   w: number;
   h: number;
+  /** 상자 왼쪽 위 문항 번호 (PDF 글자 레이어에서 읽은 값 — 이미지뿐인 PDF면 없다) */
+  label?: string;
+  /** 상자에 '계속'이 적혀 있다 (예: "풀이(계속)") */
+  continued?: boolean;
+}
+
+/** PDF 글자 레이어의 글자 조각 (캔버스 좌표, 글자 기준선 왼쪽 끝) */
+export interface PageText {
+  str: string;
+  x: number;
+  y: number;
+}
+
+/**
+ * 상자마다 왼쪽 위 문항 번호와 '계속' 표시를 글자 레이어에서 읽어 붙인다.
+ * 해설이 두 쪽에 걸치면 다음 쪽에 같은 번호의 상자가 한 번 더 나오므로(예: 14 → 14 "풀이(계속)"),
+ * 이 값으로 앞 문항에 이어 붙일 상자를 알아낸다.
+ */
+export function labelCards(cards: DetectedCard[], texts: PageText[]): DetectedCard[] {
+  return cards.map((c) => {
+    const inside = texts.filter(
+      (t) => t.x >= c.x - 2 && t.x <= c.x + c.w + 2 && t.y >= c.y - 2 && t.y <= c.y + c.h + 2
+    );
+    // 번호 배지는 상자 왼쪽 위 모서리에 있다 (본문 속 숫자와 헷갈리지 않게 모서리만 본다)
+    const badge = inside
+      .filter(
+        (t) =>
+          /^\d{1,3}$/.test(t.str.trim()) &&
+          t.x <= c.x + Math.min(80, c.w * 0.25) &&
+          t.y <= c.y + Math.min(60, c.h * 0.3)
+      )
+      .sort((a, b) => a.y - b.y || a.x - b.x)[0];
+    const card: DetectedCard = { ...c };
+    if (badge) card.label = badge.str.trim();
+    if (inside.some((t) => t.str.includes("계속"))) card.continued = true;
+    return card;
+  });
+}
+
+/**
+ * 이 상자가 바로 앞 상자의 문항이 이어지는 쪽인지. 번호를 둘 다 읽었으면 번호가 같을 때,
+ * 번호를 못 읽었으면 '계속' 표시가 있을 때 이어지는 것으로 본다.
+ */
+export function continuesCard(
+  prev: DetectedCard | null | undefined,
+  card: DetectedCard | null | undefined
+): boolean {
+  if (!prev || !card) return false;
+  if (prev.label && card.label) return prev.label === card.label;
+  return !!card.continued;
 }
 
 /**
@@ -328,6 +378,21 @@ function blocksInColumn(
   return kept;
 }
 
+/** 그 쪽의 글자 레이어 (없거나 읽지 못하면 빈 목록 — 이미지로만 된 PDF) */
+async function pageTexts(page: any, viewport: any): Promise<PageText[]> {
+  try {
+    const content = await page.getTextContent();
+    return (content.items as any[])
+      .filter((it) => typeof it.str === "string" && it.str.trim())
+      .map((it) => {
+        const [x, y] = viewport.convertToViewportPoint(it.transform[4], it.transform[5]);
+        return { str: it.str as string, x, y };
+      });
+  } catch {
+    return [];
+  }
+}
+
 /** PDF 전체를 훑어 문항 후보 블록을 찾는다. (canvas 도 함께 돌려줘 미리보기에 쓴다) */
 export async function detectBlocks(
   data: ArrayBuffer,
@@ -367,7 +432,8 @@ export async function detectBlocks(
       : [[0, w]];
 
     // 문항이 상자 하나에 하나씩 들어 있는 시험지면 상자를 그대로 문항으로 쓴다.
-    const cards = detectCards(px, w, h);
+    let cards = detectCards(px, w, h);
+    if (cards.length) cards = labelCards(cards, await pageTexts(page, viewport));
 
     pages.push({
       page: p,
@@ -470,9 +536,16 @@ export function autoSelectStarts(
   if (!order.length) return new Set();
   const starts = new Set<BlockId>();
 
-  // 카드형 시험지: 상자 하나가 문항 하나이므로 전부 문항 시작이다.
+  // 카드형 시험지: 상자 하나가 문항 하나다. 다만 해설이 다음 쪽 상자로 이어지면
+  // (같은 번호 · '계속' 표시) 그 상자는 새 문항이 아니라 앞 문항에 붙인다.
   if (hasCards(pages)) {
-    for (const item of order) starts.add(item.id);
+    let prev: DetectedCard | undefined;
+    for (const item of order) {
+      const card = pages.find((p) => p.page === item.page)?.cards?.[item.index];
+      if (!continuesCard(prev, card)) starts.add(item.id);
+      prev = card;
+    }
+    starts.add(order[0].id);
     return starts;
   }
 
@@ -533,15 +606,18 @@ export function regionRectsFor(
   starts: Set<BlockId>,
   excluded: Set<BlockId> = new Set()
 ): GroupRect[] {
-  // 카드형 시험지는 상자 좌표가 곧 문항 영역이다.
+  // 카드형 시험지는 상자 좌표가 곧 문항 영역이다. 시작이 아닌 상자는 앞 문항에 이어 붙는다
+  // (두 쪽에 걸친 해설). 맨 처음 상자는 언제나 첫 문항이다.
   if (hasCards(pages)) {
     const rects: GroupRect[] = [];
-    let group = 0;
+    let group = -1;
     for (const page of pages) {
       (page.cards ?? []).forEach((c, i) => {
-        if (excluded.has(blockId(page.page, 0, i))) return;
+        const id = blockId(page.page, 0, i);
+        if (excluded.has(id)) return;
+        if (starts.has(id) || group < 0) group += 1;
         rects.push({
-          group: group++,
+          group,
           col: 0,
           page: page.page,
           x: Math.max(0, c.x - PAD),
