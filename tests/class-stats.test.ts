@@ -166,23 +166,66 @@ test("반 전체 제외 문항은 푼다고 표시한 학생만 채점에 넣는
   assert.equal(skipped[1].rounds[0]?.pct, 67);
 });
 
-test("출결은 학생 제출 또는 관리자 기록만 세고, 과제는 입력된 칸만 평균 낸다", () => {
+test("출결은 테스트를 봤거나 과제 검사를 받았으면 출석 (지각은 기록대로), 과제는 입력된 칸만 평균 낸다", () => {
   const stats = build(
     [],
     [
-      row("A", D1, { hwDone: 1, hwSsen: 0.5 }),
+      row("A", D1, { submitted: false, hwDone: 1, hwSsen: 0.5 }), // 기록 없음 + 과제 → 출석
       row("B", D1, { submitted: false, attnAdmin: true, attendance: "지각", hwDone: 0, hwSsen: null }),
-      row("C", D1, { submitted: false, attnAdmin: false }), // 미제출 (기본값 '출석'은 세지 않는다)
-      row("Z", D1, { testScore: 50, attendance: "결석" }), // 계정이 지워진 학생 — 반 통계에만
+      row("C", D1, { submitted: false, attnAdmin: false }), // 기록·테스트·과제 모두 없음 → 결석
+      row("D", D1, { submitted: false, testScore: 70 }), // 기록 없음 + 테스트 → 출석
+      row("Z", D1, { testScore: 50, attendance: "결석" }), // 결석으로 적혀 있어도 테스트를 봤으면 출석
     ]
   );
   const [r] = stats.rounds;
-  assert.deepEqual([r.present, r.late, r.absent], [1, 1, 1]);
+  assert.deepEqual([r.present, r.late, r.absent], [3, 1, 1]);
   assert.equal(r.hwRate, 50); // (1 + 0.5 + 0) / 3
-  assert.equal(r.participants, 1); // 점수만 있는 Z (답안 키 없는 회차)
-  assert.equal(stats.students.length, 4);
-  assert.equal(stats.students[2].rounds[0]?.attendance, "");
-  assert.equal(stats.students[1].rounds[0]?.attendance, "지각");
+  assert.equal(r.participants, 2); // 점수만 있는 D·Z (답안 키 없는 회차)
+  assert.equal(stats.students.length, 4); // Z 는 계정이 지워진 학생 — 반 통계에만
+  assert.deepEqual(
+    stats.students.map((x) => x.rounds[0]?.attendance),
+    ["출석", "지각", "결석", "출석"]
+  );
+});
+
+test("기록이 없는 날은 다니는 기간에 반이 테스트·과제를 했을 때만 결석으로 센다", () => {
+  const [d1, d2, d3, d4] = ["2026-09-05", "2026-09-12", "2026-09-19", "2026-09-26"];
+  const stats = build(
+    [d1, d2, d3].map((date) => ({ date, maxScore: 100 })),
+    [
+      row("A", d1, { testScore: 80 }),
+      row("A", d3, { testScore: 90 }), // d2 는 기록 없음 → 결석
+      row("B", d1, { testScore: 60 }),
+      row("B", d2, { testScore: 70 }),
+      row("B", d3, { testScore: 50 }),
+      row("C", d3, { testScore: 40 }), // d3 부터 다님 → d1·d2 는 세지 않음
+      row("D", d1, { testScore: 30 }), // 퇴원 → d2 부터는 세지 않음
+      row("A", d4, { attendance: "출석" }), // 테스트·과제 없이 출결만 받은 날
+      row("B", d4, { submitted: false }),
+    ],
+    [stu("A"), stu("B"), stu("C"), stu("D", { status: "퇴원" })]
+  );
+  const [A, B, C, D] = stats.students;
+  assert.deepEqual(
+    A.rounds.map((r) => r?.attendance ?? null),
+    ["출석", "결석", "출석", "출석"]
+  );
+  assert.equal(A.rounds[1]?.pct, null);
+  assert.equal(B.rounds[3]?.attendance, ""); // 반이 아무것도 안 한 날은 판단하지 않는다
+  assert.deepEqual(
+    C.rounds.map((r) => r?.attendance ?? null),
+    [null, null, "출석", null]
+  );
+  assert.deepEqual(
+    D.rounds.map((r) => r?.attendance ?? null),
+    ["출석", null, null, null]
+  );
+  assert.deepEqual(
+    stats.rounds.map((r) => r.absent),
+    [0, 1, 0, 0]
+  );
+  const a = summarizeStudent(stats, A);
+  assert.deepEqual([a.present, a.absent, a.taken, a.held], [3, 1, 2, 3]);
 });
 
 /* ---------- 요약 ---------- */
@@ -218,6 +261,7 @@ test("학생 요약 — 평균·반 평균 대비·평균 등수·최근 흐름"
   assert.deepEqual([A.taken, A.held, A.avg, A.best], [6, 6, 65, 80]);
   assert.equal(A.vsClass, 2); // (-3-3-10+10+10+10)/6
   assert.equal(A.topPct, 56); // 등수 2/3·2/3·3/3·1/3·1/3·1/3
+  assert.deepEqual([A.avgRank, A.rankOf], [1.7, 3]); // (2+2+3+1+1+1)/6 = 1.67 → "3명 중 1.7등"
   assert.deepEqual(A.latest, { index: 5, pct: 80 });
   assert.equal(A.change, 0);
   assert.equal(A.momentum, 15); // 최근 3회 +10 vs 이전 -5.33
@@ -227,6 +271,7 @@ test("학생 요약 — 평균·반 평균 대비·평균 등수·최근 흐름"
   const B = summarizeStudent(stats, stats.students[1]);
   assert.equal(B.vsClass, 7);
   assert.equal(B.momentum, -15); // 최근 0 vs 이전 (17+17+10)/3 = 14.67
+  assert.deepEqual([B.avgRank, B.rankOf], [1.5, 3]); // 1·1·1·2·2·2
 });
 
 test("학생 요약 — 중간에 들어온 학생과 퇴원생은 다닌 기간의 회차만 센다", () => {
@@ -251,7 +296,7 @@ test("재원생이 최근 회차를 빠지면 응시율에서 빠진 회차로 �
     [stu("A"), stu("B")]
   );
   const A = summarizeStudent(stats, stats.students[0]);
-  assert.deepEqual([A.taken, A.held, A.change], [2, 3, -10]);
+  assert.deepEqual([A.taken, A.held, A.change, A.absent], [2, 3, -10, 1]);
 });
 
 test("반 요약 — 회차 평균의 평균, 직전 대비, 재원생 응시율", () => {

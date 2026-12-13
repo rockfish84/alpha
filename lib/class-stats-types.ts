@@ -22,7 +22,7 @@ export interface StatsRound {
   worst: number | null;
   /** 점수 분포 (SCORE_BUCKETS 순서, 응시자 전원) */
   distribution: number[];
-  /** 출결이 기록된 학생 수 */
+  /** 출결별 학생 수 (기록이 없어도 다니는 학생은 테스트·과제로 판단해 센다) */
   present: number;
   late: number;
   absent: number;
@@ -41,7 +41,10 @@ export interface StatsStudentRound {
   rankTotal: number;
   rankExcluded: boolean;
   rankExcludedReason: string;
-  /** 학생이 제출했거나 관리자가 기록한 출결 ("" = 기록 없음) */
+  /**
+   * 출결 — 테스트를 봤거나 과제 검사를 받았으면 출석 (지각은 기록대로). 기록도 테스트·과제도 없으면
+   * 그날 반이 테스트·과제를 했을 때 결석 ("" = 판단할 근거 없음)
+   */
   attendance: AttendanceMark;
   hwDone: number | null;
   hwSsen: number | null;
@@ -57,7 +60,7 @@ export interface StatsStudent {
   status: "재원" | "퇴원";
   /** 이 학기에 이 반으로 등록되어 있는지 (아니면 기록만 남은 학생) */
   enrolled: boolean;
-  /** rounds 와 같은 순서. 그날 기록이 없으면 null */
+  /** rounds 와 같은 순서. 기록이 없으면 null (다니는 기간에 반이 테스트·과제를 한 날은 결석 칸) */
   rounds: (StatsStudentRound | null)[];
 }
 
@@ -91,6 +94,10 @@ export interface StudentSummary {
   latest: { index: number; pct: number } | null;
   /** 최근 점수 - 그 직전 응시 점수 */
   change: number | null;
+  /** 평균 등수 — 등수를 매긴 회차들의 등수 평균 (소수 첫째 자리) */
+  avgRank: number | null;
+  /** 평균 등수의 인원 — 그 회차들의 평균 응시 인원 ("17명 중 8.3등") */
+  rankOf: number | null;
   /** 평균 상위 % (등수 ÷ 인원) */
   topPct: number | null;
   /** 가장 최근 등수 */
@@ -158,6 +165,8 @@ export function summarizeStudent(stats: SubjectStats, student: StatsStudent): St
     best: pcts.length ? Math.max(...pcts) : null,
     latest: lastTaken ? { index: lastTaken.index, pct: lastTaken.pct } : null,
     change: lastTaken && prevTaken ? lastTaken.pct - prevTaken.pct : null,
+    avgRank: ranked.length ? Math.round(mean(ranked.map((t) => t.rank as number)) * 10) / 10 : null,
+    rankOf: ranked.length ? Math.round(mean(ranked.map((t) => t.total))) : null,
     topPct: ranked.length
       ? Math.round(mean(ranked.map((t) => ((t.rank as number) / t.total) * 100)))
       : null,

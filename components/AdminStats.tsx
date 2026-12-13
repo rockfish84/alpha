@@ -88,6 +88,8 @@ function signed(n: number): string {
 }
 
 const dash = <span style={{ color: T.muted }}>—</span>;
+/** 평균 등수 표시 (8.3 / 4) — 소수 첫째 자리, .0 은 뗀다 */
+const rankText = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(1));
 const pctText = (v: number | null) => (v != null ? `${v}%` : "—");
 
 const th: React.CSSProperties = {
@@ -809,6 +811,7 @@ function RoundTable({ stats }: { stats: SubjectStats }) {
       </div>
       <div style={footnote}>
         평균·중앙값·최고·최저는 순위 제외 학생을 뺀 값이고(학생 화면과 같음), 점수 분포는 응시자 전원입니다.
+        출결은 테스트를 봤거나 과제 검사를 받았으면 출석(지각은 기록대로), 둘 다 없으면 결석으로 셉니다.
         관리자 화면에는 <b>비공개</b> 회차도 함께 보입니다.
       </div>
     </Card>
@@ -1019,7 +1022,7 @@ function Leaderboard({
         case "change":
           return r.x.change;
         case "top":
-          return r.x.topPct;
+          return r.x.avgRank;
         case "hw":
           return r.x.hwRate;
         case "absent":
@@ -1144,7 +1147,16 @@ function Leaderboard({
                   </td>
                   <td style={{ ...td, fontWeight: 800, fontSize: 14.5 }}>{x.avg ?? "—"}</td>
                   <td style={td}>{x.vsClass != null ? <Delta value={x.vsClass} /> : dash}</td>
-                  <td style={{ ...td, color: T.sub }}>{x.topPct != null ? `상위 ${x.topPct}%` : "—"}</td>
+                  <td style={td} title={x.topPct != null ? `상위 ${x.topPct}%` : undefined}>
+                    {x.avgRank != null ? (
+                      <>
+                        {rankText(x.avgRank)}등
+                        <span style={{ fontSize: 12, color: T.muted }}> / {x.rankOf}명</span>
+                      </>
+                    ) : (
+                      dash
+                    )}
+                  </td>
                   <td style={td}>{x.latest ? x.latest.pct : "—"}</td>
                   <td style={td}>{x.change != null ? <Delta value={x.change} /> : dash}</td>
                   <td style={{ ...td, padding: "4px 10px" }}>
@@ -1173,7 +1185,7 @@ function Leaderboard({
         </table>
       </div>
       <div style={footnote}>
-        응시 = 응시 회차 / 다닌 기간(첫 기록 이후)에 치른 회차 · 평균 등수 = 회차마다 등수 ÷ 응시 인원의 평균 ·
+        응시 = 응시 회차 / 다닌 기간(첫 기록 이후)에 치른 회차 · 평균 등수 = 응시한 회차 등수의 평균 (인원은 그 회차들의 평균 응시 인원) ·
         추이 그림은 0~100점 같은 눈금이라 학생끼리 비교할 수 있습니다.
       </div>
     </Card>
@@ -1251,9 +1263,25 @@ function StudentView({
         <StatTile label="최고 점수" value={x.best} unit="점" />
         <StatTile
           label="평균 등수"
-          value={x.topPct != null ? `상위 ${x.topPct}` : null}
-          unit="%"
-          sub={x.lastRank ? `최근 ${x.lastRank.rank}/${x.lastRank.total}등` : undefined}
+          value={
+            x.avgRank != null ? (
+              <>
+                <span style={{ fontSize: 14, fontWeight: 700, color: T.muted, marginRight: 5 }}>
+                  {x.rankOf}명 중
+                </span>
+                {rankText(x.avgRank)}
+              </>
+            ) : null
+          }
+          unit="등"
+          sub={
+            [
+              x.topPct != null ? `상위 ${x.topPct}%` : "",
+              x.lastRank ? `최근 ${x.lastRank.rank}/${x.lastRank.total}등` : "",
+            ]
+              .filter(Boolean)
+              .join(" · ") || undefined
+          }
         />
         <StatTile
           label="응시"
@@ -1328,7 +1356,10 @@ function StudentRounds({
     <Card style={{ overflow: "hidden" }}>
       <div style={{ padding: "14px 18px 12px" }}>
         <div style={cardTitle}>회차별 기록</div>
-        <div style={cardSub}>최근 회차가 위에 옵니다 · 특이사항은 클리닉 현황에서 적은 내용입니다</div>
+        <div style={cardSub}>
+          최근 회차가 위에 옵니다 · 출결은 테스트를 봤거나 과제 검사를 받았으면 출석입니다 · 특이사항은
+          클리닉 현황에서 적은 내용입니다
+        </div>
       </div>
       <div style={{ overflowX: "auto" }}>
         <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 900 }}>

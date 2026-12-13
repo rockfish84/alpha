@@ -51,10 +51,27 @@ export interface StatsStudentInput {
   enrolled: boolean;
 }
 
-function attendanceOf(s: StatsSessionInput): AttendanceMark {
+/** 학생이 제출했거나 관리자가 직접 기록한 출결 */
+function recordedAttendance(s: StatsSessionInput): AttendanceMark {
   if (!s.submitted && !s.attnAdmin) return "";
   const a = s.attendance ?? "";
   return a === "출석" || a === "지각" || a === "결석" ? a : "";
+}
+
+/**
+ * 출결 — 학원은 '테스트를 봤거나 과제 검사를 받았으면 출석'으로 본다.
+ * 지각은 기록대로 두고, 테스트·과제가 있으면 (결석으로 적혀 있어도) 출석, 없으면 기록대로.
+ * 기록도 없으면 그날 반이 테스트나 과제 검사를 했을 때만 결석으로 본다.
+ */
+function resolveAttendance(
+  recorded: AttendanceMark,
+  attended: boolean,
+  roundActive: boolean
+): AttendanceMark {
+  if (recorded === "지각") return "지각";
+  if (attended) return "출석";
+  if (recorded) return recorded;
+  return roundActive ? "결석" : "";
 }
 
 function median(values: number[]): number | null {
@@ -83,6 +100,9 @@ export function buildSubjectStats(input: {
   const studentRounds = new Map<string, (StatsStudentRound | null)[]>(
     input.students.map((s) => [s.id, dates.map(() => null)])
   );
+  // 반이 테스트나 과제 검사를 한 회차 (기록이 없는 학생을 결석으로 셀 수 있는 날)
+  const active: boolean[] = [];
+  const rankTotals: number[] = [];
 
   dates.forEach((date, ri) => {
     const rows = rowsByDate.get(date) ?? [];
@@ -95,17 +115,29 @@ export function buildSubjectStats(input: {
     const { avg, best, worst } = classStats(entries);
     const pastExam = !!config?.pastExam;
 
+    const hw: number[] = [];
+    for (const row of rows) {
+      for (const v of [row.hwDone, row.hwSsen]) if (v != null) hw.push(Number(v));
+    }
+    const roundActive = scored.length > 0 || hw.length > 0;
+    const scoredRows = new Set(scored.map((s) => s.row));
+    const attendanceOf = (row: StatsSessionInput) =>
+      resolveAttendance(
+        recordedAttendance(row),
+        scoredRows.has(row) || row.hwDone != null || row.hwSsen != null,
+        roundActive
+      );
     let present = 0;
     let late = 0;
     let absent = 0;
-    const hw: number[] = [];
     for (const row of rows) {
       const a = attendanceOf(row);
       if (a === "출석") present += 1;
       else if (a === "지각") late += 1;
       else if (a === "결석") absent += 1;
-      for (const v of [row.hwDone, row.hwSsen]) if (v != null) hw.push(Number(v));
     }
+    active.push(roundActive);
+    rankTotals.push(entries.filter((e) => !e.excluded).length);
 
     rounds.push({
       date,
@@ -147,10 +179,36 @@ export function buildSubjectStats(input: {
     }
   });
 
-  const students: StatsStudent[] = input.students.map((s) => ({
-    ...s,
-    rounds: studentRounds.get(s.id) ?? [],
-  }));
+  // 다니는 기간(첫 기록부터, 그만둔 학생은 마지막 기록까지)에 반이 테스트·과제를 한 날인데
+  // 아무 기록이 없으면 결석이다 (테스트도 과제도 없었으므로).
+  const students: StatsStudent[] = input.students.map((s) => {
+    const list = studentRounds.get(s.id) ?? [];
+    const first = list.findIndex((r) => r != null);
+    let last = -1;
+    list.forEach((r, i) => {
+      if (r) last = i;
+    });
+    const until = s.status === "재원" && s.enrolled ? list.length - 1 : last;
+    if (first >= 0) {
+      for (let i = first; i <= until; i++) {
+        if (list[i] || !active[i]) continue;
+        list[i] = {
+          pct: null,
+          score: null,
+          rank: null,
+          rankTotal: rankTotals[i],
+          rankExcluded: false,
+          rankExcludedReason: "",
+          attendance: "결석",
+          hwDone: null,
+          hwSsen: null,
+          note: "",
+        };
+        rounds[i].absent += 1;
+      }
+    }
+    return { ...s, rounds: list };
+  });
 
   return { subject: input.subject, hwLabels: input.hwLabels, rounds, students };
 }
