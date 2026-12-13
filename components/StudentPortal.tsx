@@ -2,15 +2,6 @@
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
-  LineChart,
-  Line,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip,
-  ResponsiveContainer,
-} from "recharts";
-import {
   ClipboardList,
   History,
   TrendingUp,
@@ -68,6 +59,7 @@ import {
   formatDay,
 } from "./StudentAnalysis";
 import { MyPage } from "./MyPage";
+import { Legend, ScoreTrendChart, studentTrendLegend, type TrendPoint } from "./ScoreTrend";
 import { bookmarkKey, type TestAnalysis } from "@/lib/analysis-types";
 
 type FormState = ClinicSession & { _existing?: boolean };
@@ -394,12 +386,47 @@ function StudentStats({
   subject,
   setSubject,
   subjects,
+  tests,
+  testsError,
+  selfLabel,
 }: {
   mine: ClinicSession[];
   subject: string;
   setSubject: (s: string) => void;
   subjects: string[];
+  /** 회차별 분석 (반 평균·최고·최저 — 공개된 회차만). 받는 중이면 null */
+  tests: TestAnalysis[] | null;
+  testsError: string;
+  /** 그래프 범례의 학생 이름 ("내 점수" / 학부모 화면은 자녀 이름) */
+  selfLabel: string;
 }) {
+  // 점수 추이: 처음 응시한 회차부터, 반 평균·최저~최고와 함께. 빠진 회차는 선을 끊는다.
+  const trend: TrendPoint[] | null = useMemo(() => {
+    if (!tests) return null;
+    const rows = tests
+      .filter((t) => t.subject === subject)
+      .sort((a, b) => a.date.localeCompare(b.date));
+    const first = rows.findIndex((t) => t.myPct != null);
+    if (first < 0) return [];
+    return rows.slice(first).map((t) => ({
+      date: t.date,
+      label: md(t.date),
+      avg: t.avg,
+      best: t.best,
+      worst: t.worst,
+      range: t.best != null && t.worst != null ? ([t.worst, t.best] as [number, number]) : null,
+      participants: t.participants,
+      pastExam: t.pastExam,
+      mine: t.myPct,
+      mineRank: {
+        rank: t.myRank,
+        total: t.rankParticipants ?? t.participants,
+        excluded: !!t.myRankExcluded,
+        attendance: t.myAttendance,
+      },
+    }));
+  }, [tests, subject]);
+
   // 과목별 통계 (다른 과목이 섞이지 않도록 선택 과목만 집계)
   const stats = useMemo(() => {
     const rows = mine.filter((x) => x.subject === subject);
@@ -509,66 +536,35 @@ function StudentStats({
         <Stat label="출석 완료" value={stats.attendedCnt} unit="회" tone={T.ok} />
       </div>
 
-      <Card style={{ padding: 18, marginBottom: 16 }}>
+      <Card style={{ padding: "16px 18px 8px", marginBottom: 16 }}>
         <div
           style={{
-            fontSize: 14.5,
-            fontWeight: 800,
-            color: T.ink,
-            marginBottom: 14,
+            display: "flex",
+            alignItems: "flex-start",
+            justifyContent: "space-between",
+            gap: 12,
+            flexWrap: "wrap",
+            marginBottom: 6,
           }}
         >
-          테스트 점수 추이 (100점 환산)
+          <div>
+            <div style={{ fontSize: 14.5, fontWeight: 800, color: T.ink }}>
+              테스트 점수 추이 (100점 환산)
+            </div>
+            <div style={{ fontSize: 12.5, color: T.muted, marginTop: 3 }}>
+              반 평균·최고·최저와 함께 봅니다 · 빠진 회차는 선을 끊어 표시합니다
+            </div>
+          </div>
+          {!!trend?.length && <Legend items={studentTrendLegend(selfLabel)} />}
         </div>
-        {stats.testRows.length === 0 ? (
-          <Empty
-            icon={<TrendingUp size={28} />}
-            text="테스트 기록이 아직 없습니다"
-          />
+        {testsError ? (
+          <div style={{ padding: "28px 0", color: T.bad, fontSize: 13.5 }}>{testsError}</div>
+        ) : !trend ? (
+          <div style={{ padding: "28px 0", color: T.muted, fontSize: 13.5 }}>불러오는 중…</div>
+        ) : trend.length === 0 ? (
+          <Empty icon={<TrendingUp size={28} />} text="테스트 기록이 아직 없습니다" />
         ) : (
-          <ResponsiveContainer width="100%" height={240}>
-            <LineChart
-              data={stats.testRows}
-              margin={{ top: 8, right: 10, left: -18, bottom: 0 }}
-            >
-              <CartesianGrid
-                strokeDasharray="3 3"
-                stroke={T.line}
-                vertical={false}
-              />
-              <XAxis
-                dataKey="date"
-                tick={{ fontSize: 12, fill: T.sub }}
-                tickLine={false}
-                axisLine={{ stroke: T.line }}
-              />
-              <YAxis
-                domain={[0, 100]}
-                tick={{ fontSize: 12, fill: T.sub }}
-                tickLine={false}
-                axisLine={false}
-              />
-              <Tooltip
-                contentStyle={{
-                  borderRadius: 10,
-                  border: `1px solid ${T.line}`,
-                  fontSize: 13,
-                }}
-                formatter={(v: any, _n: any, p: any) => [
-                  `${v}% (${p.payload.raw}/${p.payload.max})`,
-                  "점수",
-                ]}
-              />
-              <Line
-                type="monotone"
-                dataKey="pct"
-                stroke={T.primary}
-                strokeWidth={2.5}
-                dot={{ r: 4, fill: T.primary }}
-                activeDot={{ r: 6 }}
-              />
-            </LineChart>
-          </ResponsiveContainer>
+          <ScoreTrendChart data={trend} student />
         )}
       </Card>
 
@@ -984,7 +980,8 @@ export function StudentPortal({
   }, [termId]);
 
   useEffect(() => {
-    if (!term || !ANALYSIS_TABS.includes(tab)) return;
+    // 학습 통계의 점수 추이도 반 평균·최고·최저를 함께 그리므로 같은 분석을 쓴다
+    if (!term || !(ANALYSIS_TABS.includes(tab) || tab === "stats")) return;
     if (analysisTermId === term.id) return;
     let cancelled = false;
     setAnalysisLoading(true);
@@ -1377,6 +1374,9 @@ export function StudentPortal({
               subject={subject}
               setSubject={setSubject}
               subjects={subjects}
+              tests={analysisReady && !analysisLoading ? analysis : null}
+              testsError={analysisErr}
+              selfLabel={viewerOnly ? me.name : "내 점수"}
             />
           )}
           {ANALYSIS_TABS.includes(tab) &&
