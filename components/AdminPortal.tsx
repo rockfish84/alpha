@@ -21,6 +21,7 @@ import {
   KeyRound,
   Copy,
   Upload,
+  TrendingUp,
 } from "lucide-react";
 import {
   T,
@@ -77,6 +78,7 @@ import {
 } from "./ui";
 import { Shell, type NavItem } from "./Shell";
 import { AdminScores } from "./AdminScores";
+import { AdminStats } from "./AdminStats";
 import {
   drawRoundCard,
   drawTestDetailCard,
@@ -5889,6 +5891,10 @@ export function AdminPortal({ onLogout }: { onLogout: () => void }) {
     if (subject) ls.set(LS_SUBJECT, subject);
     if (date) ls.set(LS_DATE, date);
   }, []);
+  // 성적 통계 탭에서 고른 반도 다른 탭과 함께 기억한다.
+  const rememberSubject = React.useCallback((subject: string) => {
+    if (subject) ls.set(LS_SUBJECT, subject);
+  }, []);
 
   // 입력 중 표시(자동 새로고침 억제용). 키 입력마다 호출돼도 가볍게 ref 만 갱신.
   const markEditing = React.useCallback(() => {
@@ -6144,6 +6150,7 @@ export function AdminPortal({ onLogout }: { onLogout: () => void }) {
     { k: "board", label: "클리닉 현황", icon: <CalendarDays size={18} /> },
     { k: "quick", label: "테스트·과제", icon: <ClipboardCheck size={18} /> },
     { k: "scores", label: "성적 입력", icon: <PenLine size={18} /> },
+    { k: "stats", label: "성적 통계", icon: <TrendingUp size={18} /> },
     { k: "weekly", label: "주간 안내 문자", icon: <Send size={18} /> },
     { k: "students", label: "학생 관리", icon: <Users size={18} /> },
     { k: "parentNotice", label: "학부모 계정 안내", icon: <KeyRound size={18} /> },
@@ -6268,6 +6275,16 @@ export function AdminPortal({ onLogout }: { onLogout: () => void }) {
                   initialSubject={ls.get(LS_SUBJECT) ?? ""}
                   initialDate={ls.get(LS_DATE) ?? ""}
                   onSelection={rememberSelection}
+                />
+              )}
+              {tab === "stats" && term && (
+                <AdminStats
+                  key={termId}
+                  termId={termId}
+                  subjects={subjects}
+                  closedSubjects={term.closedSubjects}
+                  initialSubject={ls.get(LS_SUBJECT) ?? ""}
+                  onSubject={rememberSubject}
                 />
               )}
               {tab === "weekly" && (

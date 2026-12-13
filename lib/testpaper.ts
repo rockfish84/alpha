@@ -12,31 +12,10 @@ import {
   type TestQuestion,
 } from "./grading";
 import { normalizeRegions } from "./regions";
+import { toAnswerMap, toExcludedList } from "./round-score";
 import type { QuestionRegion } from "./analysis-types";
 
-/** Mongoose 배열 / lean 결과 → 제외 문항 label 목록. */
-export function toExcludedList(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  return value.map((v) => String(v ?? "")).filter(Boolean);
-}
-
-/** Mongoose Map / lean 결과 / 일반 객체를 모두 답안 객체로 정규화. */
-export function toAnswerMap(value: unknown): AnswerMap {
-  if (!value) return {};
-  const entries =
-    value instanceof Map
-      ? [...value.entries()]
-      : typeof value === "object"
-      ? Object.entries(value as Record<string, unknown>)
-      : [];
-  const out: AnswerMap = {};
-  for (const [k, v] of entries) {
-    if (typeof k !== "string" || k.startsWith("$")) continue;
-    const s = String(v ?? "");
-    if (s !== "") out[k] = s;
-  }
-  return out;
-}
+export { toAnswerMap, toExcludedList };
 
 export interface ClientTestPaper {
   subject: string;

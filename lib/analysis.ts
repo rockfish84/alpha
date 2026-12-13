@@ -11,23 +11,18 @@ import type {
 export type { ChoiceShare, QuestionAnalysis, TestAnalysis };
 
 import {
-  FULL_SCORE,
   acceptedAnswers,
   buildDistribution,
-  gradeAnswers,
   isAnswerCorrect,
   normalizeAnswer,
-  normalizeExcluded,
-  normalizeQuestions,
   questionLabel,
-  withCommonExcluded,
   totalPoints,
   type Difficulty,
   type MarkSymbol,
-  type TestQuestion,
 } from "./grading";
 import { classStats, rankAmong } from "./rank";
-import { serializeTestPaper, toAnswerMap, toExcludedList } from "./testpaper";
+import { readRoundSetup, scoreRound } from "./round-score";
+import { serializeTestPaper } from "./testpaper";
 import { normalizeRegions } from "./regions";
 import { hwLabelsFor, normalizeHwLabelsBySubject } from "./hw-labels";
 
@@ -54,11 +49,6 @@ type SessionLike = {
   rankExcluded?: boolean;
   rankExcludedReason?: string;
 };
-
-function pctOf(score: number, max: number): number {
-  if (!max) return 0;
-  return Math.round((score / max) * 100);
-}
 
 /**
  * 한 학생(studentId) 기준으로 그 학기의 회차별 테스트 분석을 만든다.
@@ -100,53 +90,15 @@ export async function buildTestAnalyses(
   for (const [key, rows] of byKey) {
     const [date, subject] = key.split("|");
     const config = configByKey.get(key);
-    const questions: TestQuestion[] = normalizeQuestions(config?.questions ?? []);
-    const published = !config || config.answersPublished !== false;
-    // 반 전체가 안 푸는 문항 — 모든 학생 만점에서 빠지고 문항별 분석에도 내지 않는다
-    const commonExcluded = normalizeExcluded(config?.excludedQuestions, questions);
-    // 정답을 아직 채우지 않은 문항 설정(유형·배점만 등록한 상태)은 답안 키로 치지 않는다.
-    // 이런 회차는 관리자가 점수만 직접 넣으므로, 점수 통계 회차로 다뤄야 회차가 사라지지 않는다.
-    const hasKey = questions.some((q) => q.answer.trim() !== "");
+    // 정답을 아직 채우지 않은 문항 설정은 답안 키로 치지 않는다 (점수만 넣는 회차로 다룬다).
+    const setup = readRoundSetup(config);
+    const { questions, hasKey, published, commonExcluded, paperMax } = setup;
     if (hasKey && !published) continue; // 미공개 회차는 학생·학부모에게 숨긴다
 
     const mine = rows.find((r) => String(r.student) === String(studentId));
-    const paperMax = hasKey
-      ? FULL_SCORE
-      : (config?.maxScore ?? FULL_SCORE) || FULL_SCORE;
 
     // 응시자: 답안 키가 있으면 답안 입력자, 없으면 점수 입력자
-    type Scored = {
-      row: SessionLike;
-      score: number;
-      pct: number;
-      answers: Record<string, string>;
-      /** 그 학생이 안 푸는 문항 (반 전체 제외 포함, 문항별 통계에서 분모에도 빠진다) */
-      skip: Set<string>;
-    };
-    const scored: Scored[] = [];
-    for (const row of rows) {
-      const answers = toAnswerMap(row.testAnswers);
-      const skip = new Set(
-        withCommonExcluded(
-          commonExcluded,
-          toExcludedList(row.testExcluded),
-          toExcludedList(row.testIncluded)
-        )
-      );
-      if (hasKey && Object.keys(answers).length) {
-        const g = gradeAnswers(questions, answers, [...skip]);
-        scored.push({ row, score: g.score, pct: g.pct, answers, skip });
-      } else if (!hasKey && row.testScore != null) {
-        const max = row.testMaxOverride ?? paperMax;
-        scored.push({
-          row,
-          score: Number(row.testScore),
-          pct: pctOf(Number(row.testScore), max || 1),
-          answers: {},
-          skip,
-        });
-      }
-    }
+    const scored = scoreRound(rows, setup);
 
     if (!scored.length) continue;
 
@@ -330,10 +282,7 @@ export async function buildTestAnalyses(
       });
     }
 
-    const myGrade =
-      hasKey && mineScored
-        ? gradeAnswers(questions, mineScored.answers, [...mineScored.skip])
-        : null;
+    const myGrade = hasKey ? mineScored?.grade ?? null : null;
 
     out.push({
       subject,
