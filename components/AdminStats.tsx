@@ -981,6 +981,8 @@ function StudentView({
 
   return (
     <>
+      <StudentRounds stats={stats} student={student} span={span} />
+
       <div style={tileGrid}>
         <StatTile
           label="평균 점수"
@@ -1063,8 +1065,6 @@ function StudentView({
           <Empty icon={<TrendingUp size={28} />} text="아직 응시한 테스트가 없습니다" />
         )}
       </Card>
-
-      <StudentRounds stats={stats} student={student} span={span} />
     </>
   );
 }
@@ -1082,7 +1082,7 @@ function StudentRounds({
   const [hw0, hw1] = stats.hwLabels;
   if (!rows.length) return null;
   return (
-    <Card style={{ overflow: "hidden" }}>
+    <Card style={{ overflow: "hidden", marginBottom: 16 }}>
       <div style={{ padding: "14px 18px 12px" }}>
         <div style={cardTitle}>회차별 기록</div>
         <div style={cardSub}>
