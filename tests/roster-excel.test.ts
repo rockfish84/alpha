@@ -112,3 +112,19 @@ test("머리행을 못 찾으면 그렇게 알려 준다", () => {
   assert.equal(r.records.length, 0);
   assert.match(r.errors[0].reason, /머리행/);
 });
+
+test("동명이인 구분용으로 이름 뒤에 붙인 숫자는 떼고 읽는다", () => {
+  const rows = [
+    ["반명", "NO", "학생명", "학교명", "학년", "부모핸드폰"],
+    ["대수", 1, "최호준5477", "지족고", 1, "010-8946-5477"],
+    ["대수", 2, "김민수", "", "", ""],
+    ["대수", 3, "12", "", "", "010-1111-2222"],
+  ];
+  const r = parseRoster(rows);
+  assert.equal(r.records.length, 1);
+  assert.equal(r.records[0].name, "최호준");
+  assert.match(r.records[0].note, /5477/);
+  // 번호를 못 읽은 줄도 이름은 알려 준다 (같은 이름의 재원생을 퇴원시키지 않도록)
+  assert.equal(r.errors.length, 1);
+  assert.equal(r.errors[0].name, "김민수");
+});

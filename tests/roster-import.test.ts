@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import {
   applyRosterSubjectMap,
   consolidateRosterRecords,
+  mergeCoveredSubjects,
   nextRosterUsername,
+  planRosterSync,
   rosterIdentityKey,
   rosterSubjectGroups,
 } from "../lib/roster-import";
@@ -136,4 +138,89 @@ test("고른 반으로 바꾸고, 고르지 않았거나 가져오지 않는 묶
       ["이영희", "공수2"],
     ]
   );
+});
+
+test("명단 맞추기: 이월·추가(새 계정·기존 계정·재등록)·퇴원을 가른다", () => {
+  const actions = planRosterSync({
+    covered: ["개념반", "심화반"],
+    withdraw: true,
+    entries: [
+      { key: "a", studentId: "A", subjects: ["개념반"] },
+      { key: "b", studentId: "B", subjects: ["심화반"] },
+      { key: "c", studentId: null, subjects: ["개념반"] },
+      { key: "d", studentId: "D", subjects: ["심화반"] },
+    ],
+    enrollments: [
+      { studentId: "A", status: "재원", subjects: ["개념반"] },
+      { studentId: "D", status: "퇴원", subjects: ["개념반", "외고반"] },
+      { studentId: "E", status: "재원", subjects: ["심화반"] },
+      { studentId: "F", status: "재원", subjects: ["외고반"] },
+      { studentId: "G", status: "퇴원", subjects: ["개념반"] },
+    ],
+  });
+  const by = (id: string | null, key?: string) =>
+    actions.find((a) => (key ? a.key === key : a.studentId === id));
+  assert.equal(by("A")?.kind, "carry");
+  assert.equal(by("A")?.changed, false);
+  assert.equal(by("B")?.kind, "enroll");
+  assert.equal(by(null, "c")?.kind, "new");
+  // 퇴원했던 학생은 엑셀에서 고른 반으로만 다시 등록한다 (예전 반을 되살리지 않는다)
+  assert.equal(by("D")?.kind, "return");
+  assert.deepEqual(by("D")?.after, ["심화반"]);
+  // 엑셀이 다루는 반의 재원생이 엑셀에 없으면 퇴원. 반은 기록용으로 남긴다.
+  assert.equal(by("E")?.kind, "withdraw");
+  assert.equal(by("E")?.status, "퇴원");
+  assert.deepEqual(by("E")?.after, ["심화반"]);
+  // 엑셀에 없는 반만 듣는 학생과 이미 퇴원한 학생은 건드리지 않는다
+  assert.equal(by("F"), undefined);
+  assert.equal(by("G"), undefined);
+});
+
+test("명단 맞추기: 이월 학생은 엑셀에 나온 반만 엑셀대로 바뀐다", () => {
+  const [carry] = planRosterSync({
+    covered: ["개념반", "심화반", "대수"],
+    withdraw: true,
+    entries: [{ key: "a", studentId: "A", subjects: ["심화반", "대수"] }],
+    enrollments: [{ studentId: "A", status: "재원", subjects: ["외고반", "개념반"] }],
+  });
+  assert.equal(carry.kind, "carry");
+  assert.equal(carry.changed, true);
+  assert.deepEqual(carry.after, ["외고반", "심화반", "대수"]);
+  assert.deepEqual(mergeCoveredSubjects(["개념반", "대수"], ["대수", "개념반"], new Set(["개념반", "대수"])), [
+    "개념반",
+    "대수",
+  ]);
+});
+
+test("명단 맞추기: 다른 반을 더 듣는 학생은 퇴원 대신 그 반에서만 뺀다", () => {
+  const [drop] = planRosterSync({
+    covered: ["심화반"],
+    withdraw: true,
+    entries: [],
+    enrollments: [{ studentId: "A", status: "재원", subjects: ["외고반", "심화반"] }],
+  });
+  assert.equal(drop.kind, "drop");
+  assert.equal(drop.status, "재원");
+  assert.deepEqual(drop.after, ["외고반"]);
+});
+
+test("명단 맞추기: 퇴원 처리를 끄거나 보류한 학생은 그대로 둔다", () => {
+  const enrollments = [
+    { studentId: "A", status: "재원" as const, subjects: ["심화반"] },
+    { studentId: "B", status: "재원" as const, subjects: ["심화반"] },
+  ];
+  const off = planRosterSync({ covered: ["심화반"], withdraw: false, entries: [], enrollments });
+  assert.deepEqual(off.map((a) => a.kind), ["keep", "keep"]);
+  assert.ok(off.every((a) => a.status === "재원"));
+
+  const held = planRosterSync({
+    covered: ["심화반"],
+    withdraw: true,
+    entries: [],
+    enrollments,
+    keep: new Map([["A", "읽지 못한 행에 같은 이름"]]),
+  });
+  assert.equal(held.find((a) => a.studentId === "A")?.kind, "keep");
+  assert.equal(held.find((a) => a.studentId === "A")?.reason, "읽지 못한 행에 같은 이름");
+  assert.equal(held.find((a) => a.studentId === "B")?.kind, "withdraw");
 });

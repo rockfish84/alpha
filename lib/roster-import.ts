@@ -195,3 +195,181 @@ export function applyRosterSubjectMap(
     return chosen && allowed.has(chosen) ? [{ ...record, subject: chosen }] : [];
   });
 }
+
+/* ------------------------------ 명단 맞추기 ------------------------------
+ * 엑셀을 올리면 이 학기 명단을 엑셀과 맞춘다. 단, 엑셀이 다루는 반(엑셀 묶음을 고른
+ * 기존 반)만 맞추고, 엑셀에 없는 반의 학생은 건드리지 않는다.
+ *   이월   이 학기 재원 + 엑셀에도 있음 (엑셀이 다루는 반은 엑셀대로 바뀐다)
+ *   추가   새 계정 / 기존 계정의 이 학기 첫 등록 / 이 학기 퇴원했다가 다시 등록
+ *   퇴원   이 학기 재원인데 엑셀에 없음 (엑셀이 다루지 않는 반을 더 들으면 그 반만 남긴다)
+ */
+
+/** 이 학기의 지금 등록 상태 */
+export interface RosterEnrollmentState {
+  studentId: string;
+  status: "재원" | "퇴원";
+  subjects: string[];
+}
+
+/** 엑셀 학생 한 명. studentId 가 null 이면 새 계정을 만든다. */
+export interface RosterSyncEntry {
+  key: string;
+  studentId: string | null;
+  /** 엑셀에서 고른 반 (이 학기의 기존 반) */
+  subjects: string[];
+}
+
+export type RosterSyncKind =
+  | "carry" // 이월
+  | "new" // 추가 · 새 계정
+  | "enroll" // 추가 · 기존 계정이 이 학기에 처음 등록
+  | "return" // 추가 · 이 학기에 퇴원했다가 다시 등록
+  | "withdraw" // 퇴원
+  | "drop" // 엑셀이 다루는 반에서만 빠지고 다른 반은 계속 (재원 유지)
+  | "keep"; // 엑셀에 없지만 그대로 둔다 (퇴원 처리를 껐거나, 보류)
+
+export interface RosterSyncAction {
+  kind: RosterSyncKind;
+  /** 엑셀 학생이면 그 key, 명단에만 있는 학생이면 없음 */
+  key?: string;
+  studentId: string | null;
+  /** 지금 이 학기 반 (퇴원 상태면 퇴원 당시 반) */
+  before: string[];
+  /** 반영 후 반 */
+  after: string[];
+  /** 반영 후 상태 */
+  status: "재원" | "퇴원";
+  /** 이월 학생의 반이 바뀌는지 */
+  changed: boolean;
+  /** keep 의 이유 */
+  reason?: string;
+}
+
+const sameSubjects = (a: readonly string[], b: readonly string[]) =>
+  a.length === b.length && a.every((s) => b.includes(s));
+
+/**
+ * 이월 학생의 반. 엑셀이 다루지 않는 반은 그대로 두고, 다루는 반은 엑셀대로 바꾼다.
+ * 원래 순서를 지키고 새 반은 뒤에 붙인다.
+ */
+export function mergeCoveredSubjects(
+  before: readonly string[],
+  wanted: readonly string[],
+  covered: ReadonlySet<string>
+): string[] {
+  const after = before.filter((s) => !covered.has(s) || wanted.includes(s));
+  for (const s of wanted) if (!after.includes(s)) after.push(s);
+  return [...new Set(after)];
+}
+
+/**
+ * 엑셀 학생 목록과 이 학기 등록 상태를 비교해 학생마다 할 일을 정한다. (DB 변경 없음)
+ * keep 에 든 학생(studentId → 이유)은 엑셀에 없어도 퇴원시키지 않는다.
+ */
+export function planRosterSync(input: {
+  entries: readonly RosterSyncEntry[];
+  enrollments: readonly RosterEnrollmentState[];
+  covered: readonly string[];
+  /** 엑셀에 없는 학생을 퇴원 처리할지 */
+  withdraw: boolean;
+  keep?: ReadonlyMap<string, string>;
+}): RosterSyncAction[] {
+  const covered = new Set(input.covered);
+  const byStudent = new Map(input.enrollments.map((e) => [e.studentId, e]));
+  const inExcel = new Set<string>();
+  const actions: RosterSyncAction[] = [];
+
+  for (const entry of input.entries) {
+    const wanted = [...new Set(entry.subjects)];
+    if (!entry.studentId) {
+      actions.push({
+        kind: "new",
+        key: entry.key,
+        studentId: null,
+        before: [],
+        after: wanted,
+        status: "재원",
+        changed: true,
+      });
+      continue;
+    }
+    inExcel.add(entry.studentId);
+    const current = byStudent.get(entry.studentId);
+    if (!current) {
+      actions.push({
+        kind: "enroll",
+        key: entry.key,
+        studentId: entry.studentId,
+        before: [],
+        after: wanted,
+        status: "재원",
+        changed: true,
+      });
+    } else if (current.status !== "재원") {
+      // 퇴원했던 반은 되살리지 않는다. 엑셀에서 고른 반으로만 다시 등록한다.
+      actions.push({
+        kind: "return",
+        key: entry.key,
+        studentId: entry.studentId,
+        before: [...current.subjects],
+        after: wanted,
+        status: "재원",
+        changed: true,
+      });
+    } else {
+      const after = mergeCoveredSubjects(current.subjects, wanted, covered);
+      actions.push({
+        kind: "carry",
+        key: entry.key,
+        studentId: entry.studentId,
+        before: [...current.subjects],
+        after,
+        status: "재원",
+        changed: !sameSubjects(current.subjects, after),
+      });
+    }
+  }
+
+  for (const current of input.enrollments) {
+    if (current.status !== "재원" || inExcel.has(current.studentId)) continue;
+    // 엑셀이 다루는 반을 듣지 않는 학생은 이 엑셀과 상관없다.
+    if (!current.subjects.some((s) => covered.has(s))) continue;
+    const before = [...current.subjects];
+    const reason = input.keep?.get(current.studentId);
+    if (!input.withdraw || reason) {
+      actions.push({
+        kind: "keep",
+        studentId: current.studentId,
+        before,
+        after: before,
+        status: "재원",
+        changed: false,
+        reason: reason ?? "퇴원 처리 안 함",
+      });
+      continue;
+    }
+    const rest = before.filter((s) => !covered.has(s));
+    actions.push(
+      rest.length
+        ? {
+            kind: "drop",
+            studentId: current.studentId,
+            before,
+            after: rest,
+            status: "재원",
+            changed: true,
+          }
+        : {
+            // 퇴원생도 어느 반이었는지는 남겨 둔다 (지난 기록·통계용)
+            kind: "withdraw",
+            studentId: current.studentId,
+            before,
+            after: before,
+            status: "퇴원",
+            changed: true,
+          }
+    );
+  }
+
+  return actions;
+}

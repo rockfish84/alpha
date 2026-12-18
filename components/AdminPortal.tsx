@@ -54,6 +54,7 @@ import {
   visibleSubjects,
 } from "@/lib/subject-status";
 import { isSchoolExamSubject } from "@/lib/school-exams";
+import { SUBJECT_NAME_MAX_LENGTH, subjectNameProblem } from "@/lib/subject-rename";
 import {
   DEFAULT_HW_LABELS,
   HW_LABEL_MAX_LENGTH,
@@ -2505,35 +2506,132 @@ function AdminParentNotice({
   );
 }
 
+type RosterSyncRowKind =
+  | "carry"
+  | "new"
+  | "enroll"
+  | "return"
+  | "withdraw"
+  | "drop"
+  | "keep"
+  | "choose";
+
 type RosterImportPreviewRow = {
   key: string;
-  kind: "existing" | "new" | "error";
+  fromExcel: boolean;
+  kind: RosterSyncRowKind;
   name: string;
   phone: string;
   school: string;
   grade: string;
-  subjects: string[];
+  studentId?: string;
   username: string;
-  alreadyEnrolled: boolean;
-  currentSubjects: string[];
+  before: string[];
+  after: string[];
+  changed: boolean;
   sources: string[];
   notes: string[];
+  options?: {
+    studentId: string;
+    username: string;
+    school: string;
+    phone: string;
+    lastEnrollment: string;
+  }[];
+  allowNew?: boolean;
 };
 
 type RosterImportPreview = {
+  termName: string;
   rows: RosterImportPreviewRow[];
   errors: { source: string; reason: string }[];
+  covered: string[];
+  untouched: { subject: string; students: number }[];
+  withdraw: boolean;
   summary: {
     total: number;
-    existing: number;
-    newStudents: number;
-    alreadyEnrolled: number;
+    carry: number;
+    carryChanged: number;
+    added: number;
+    newAccounts: number;
+    enroll: number;
+    returned: number;
+    withdraw: number;
+    drop: number;
+    keep: number;
+    choose: number;
     errors: number;
   };
+  signature: string;
 };
 
 /** 엑셀 반을 가져오지 않기로 고른 값 (실제 반 이름과 겹치지 않게) */
 const ROSTER_SKIP = "__roster_skip__";
+
+/** 미리보기 표의 구분 (위에서부터 먼저 확인할 순서) */
+const ROSTER_KIND: Record<
+  RosterSyncRowKind,
+  { label: string; tone: "ok" | "warn" | "bad" | "primary" | "muted"; order: number }
+> = {
+  choose: { label: "확인 필요", tone: "warn", order: 0 },
+  withdraw: { label: "퇴원", tone: "bad", order: 1 },
+  drop: { label: "반에서 빠짐", tone: "warn", order: 2 },
+  keep: { label: "그대로 둠", tone: "muted", order: 3 },
+  new: { label: "추가 · 새 계정", tone: "primary", order: 4 },
+  enroll: { label: "추가 · 기존 계정", tone: "primary", order: 5 },
+  return: { label: "추가 · 재등록", tone: "primary", order: 6 },
+  carry: { label: "이월", tone: "ok", order: 7 },
+};
+
+type RosterView = "all" | "carry" | "added" | "out" | "choose";
+const rosterInView = (row: RosterImportPreviewRow, view: RosterView) =>
+  view === "all" ||
+  (view === "carry" && row.kind === "carry") ||
+  (view === "added" && (row.kind === "new" || row.kind === "enroll" || row.kind === "return")) ||
+  (view === "out" && (row.kind === "withdraw" || row.kind === "drop" || row.kind === "keep")) ||
+  (view === "choose" && row.kind === "choose");
+
+/** 반 칸: 그대로인 반, 새로 들어가는 반(+), 빠지는 반(취소선) */
+function RosterSubjectChange({ row }: { row: RosterImportPreviewRow }) {
+  if (row.kind === "withdraw") {
+    return (
+      <span>
+        <s style={{ color: T.muted }}>{row.before.join(", ")}</s>
+        <b style={{ color: T.bad }}> → 퇴원</b>
+      </span>
+    );
+  }
+  if (row.kind === "keep" || row.kind === "choose" || row.kind === "new" || row.kind === "enroll" || row.kind === "return") {
+    return <span>{(row.kind === "keep" ? row.before : row.after).join(", ")}</span>;
+  }
+  const kept = row.after.filter((s) => row.before.includes(s));
+  const added = row.after.filter((s) => !row.before.includes(s));
+  const removed = row.before.filter((s) => !row.after.includes(s));
+  return (
+    <span style={{ display: "inline-flex", flexWrap: "wrap", gap: "2px 8px" }}>
+      {kept.map((s) => (
+        <span key={`k-${s}`}>{s}</span>
+      ))}
+      {added.map((s) => (
+        <b key={`a-${s}`} style={{ color: T.primary }}>
+          + {s}
+        </b>
+      ))}
+      {removed.map((s) => (
+        <s key={`r-${s}`} style={{ color: T.muted }}>
+          {s}
+        </s>
+      ))}
+    </span>
+  );
+}
+
+const rosterNames = (rows: RosterImportPreviewRow[], max = 15) => {
+  const names = rows.map((row) => row.name);
+  return names.length > max
+    ? `${names.slice(0, max).join(", ")} 외 ${names.length - max}명`
+    : names.join(", ");
+};
 
 function RosterExcelImport({
   open,
@@ -2554,16 +2652,32 @@ function RosterExcelImport({
   const [fileName, setFileName] = useState("");
   const [records, setRecords] = useState<ImportRecord[]>([]);
   const [parseErrors, setParseErrors] = useState<{ source: string; reason: string }[]>([]);
+  // 엑셀에서 이름까지는 읽었지만 번호 등을 못 읽은 학생 (같은 이름 재원생을 퇴원시키지 않는다)
+  const [unreadNames, setUnreadNames] = useState<string[]>([]);
   // 엑셀 반 이름 → 고른 기존 반 (ROSTER_SKIP 이면 가져오지 않음, 빈 값이면 아직 안 고름)
   const [mapping, setMapping] = useState<Record<string, string>>({});
+  // 같은 이름의 기존 계정이 있는 엑셀 학생 → 고른 계정 id 또는 "new"
+  const [links, setLinks] = useState<Record<string, string>>({});
+  // 엑셀에 없는 재원생을 퇴원 처리할지
+  const [withdraw, setWithdraw] = useState(true);
+  const [view, setView] = useState<RosterView>("all");
   const [preview, setPreview] = useState<RosterImportPreview | null>(null);
   const [previewing, setPreviewing] = useState(false);
+  // 반영 직전에 명단이 바뀌었다고 하면 미리보기를 다시 부른다
+  const [refreshTick, setRefreshTick] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // 반영하려는 사이 명단이 바뀌어 미리보기를 새로 고쳤다는 안내
+  const [staleNotice, setStaleNotice] = useState("");
   const [done, setDone] = useState<null | {
     createdStudents: number;
-    newEnrollments: number;
-    updatedEnrollments: number;
+    enrolled: number;
+    returned: number;
+    carried: number;
+    moved: number;
+    withdrawn: number;
+    dropped: number;
+    kept: number;
     skipped: number;
     notImported: number;
   }>(null);
@@ -2596,17 +2710,34 @@ function RosterExcelImport({
     );
     return [...left].filter((key) => !mapped.has(key)).length;
   }, [records, mapping, mappedRecords]);
+  // 엑셀에 이름은 있지만 이번에 반영하지 않는 학생. 서버는 같은 이름의 재원생을 퇴원시키지 않는다.
+  const held = useMemo(() => {
+    const list: { name: string; why: "unread" | "skipped" | "pending" }[] = unreadNames.map(
+      (name) => ({ name, why: "unread" })
+    );
+    for (const record of records) {
+      const chosen = mapping[rosterGroupKey(record)];
+      if (chosen === ROSTER_SKIP) list.push({ name: record.name, why: "skipped" });
+      else if (!termSubjects.includes(chosen)) list.push({ name: record.name, why: "pending" });
+    }
+    return list;
+  }, [unreadNames, records, mapping, termSubjects]);
 
   const reset = () => {
     previewSeq.current++;
     setFileName("");
     setRecords([]);
     setMapping({});
+    setLinks({});
+    setWithdraw(true);
+    setView("all");
     setParseErrors([]);
+    setUnreadNames([]);
     setPreview(null);
     setPreviewing(false);
     setDone(null);
     setError("");
+    setStaleNotice("");
   };
   // 반영을 마친 뒤 닫으면 처음 화면으로 돌려 다음 파일을 바로 올릴 수 있게 한다.
   const close = () => {
@@ -2615,7 +2746,17 @@ function RosterExcelImport({
     onClose();
   };
 
-  // 반을 고를 때마다 서버에서 기존/신규/오류를 다시 맞춰 본다. 늦게 온 이전 응답은 버린다.
+  const payload = (commit: boolean) => ({
+    term: termId,
+    records: mappedRecords,
+    links,
+    withdraw,
+    held,
+    commit,
+  });
+
+  // 반·같은 학생·퇴원 처리를 고를 때마다 서버에서 이월/추가/퇴원을 다시 맞춰 본다.
+  // 늦게 온 이전 응답은 버린다.
   useEffect(() => {
     if (done) return;
     const seq = ++previewSeq.current;
@@ -2627,7 +2768,7 @@ function RosterExcelImport({
     setPreviewing(true);
     setError("");
     api
-      .post("/api/admin/roster/import", { term: termId, records: mappedRecords, commit: false })
+      .post("/api/admin/roster/import", payload(false))
       .then((result: RosterImportPreview) => {
         if (seq === previewSeq.current) setPreview(result);
       })
@@ -2639,7 +2780,8 @@ function RosterExcelImport({
       .finally(() => {
         if (seq === previewSeq.current) setPreviewing(false);
       });
-  }, [mappedRecords, termId, done]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mappedRecords, termId, done, links, withdraw, held, refreshTick]);
 
   const chooseFile = async (file: File) => {
     reset();
@@ -2650,6 +2792,7 @@ function RosterExcelImport({
       const workbook = xlsx.read(await file.arrayBuffer(), { type: "array" });
       const nextRecords: ImportRecord[] = [];
       const nextErrors: { source: string; reason: string }[] = [];
+      const nextUnread: string[] = [];
 
       for (const sheetName of workbook.SheetNames) {
         const rows = xlsx.utils.sheet_to_json<unknown[]>(workbook.Sheets[sheetName], {
@@ -2669,9 +2812,11 @@ function RosterExcelImport({
             reason: [item.raw, item.reason].filter(Boolean).join(" — "),
           }))
         );
+        for (const item of parsed.errors) if (item.name) nextUnread.push(item.name);
       }
 
       setParseErrors(nextErrors);
+      setUnreadNames(nextUnread);
       if (!nextRecords.length) {
         throw new Error("반영할 학생을 읽지 못했습니다. 머리행과 학부모 번호를 확인해 주세요.");
       }
@@ -2686,21 +2831,56 @@ function RosterExcelImport({
     }
   };
 
+  const summary = preview?.summary;
+  const actionable = summary
+    ? summary.carry + summary.added + summary.withdraw + summary.drop
+    : 0;
+  const blocked =
+    !preview ||
+    !mappedRecords.length ||
+    !!undecided.length ||
+    !!summary?.choose ||
+    previewing ||
+    busy ||
+    actionable === 0;
+
   const commit = async () => {
-    if (!preview || !mappedRecords.length || undecided.length || previewing || busy) return;
-    const valid = preview.summary.existing + preview.summary.newStudents;
-    if (
-      !window.confirm(
-        `${valid}명을 현재 학기에 반영할까요?\n기존 학생은 계정을 유지하고 고른 반만 추가됩니다.`
-      )
-    ) return;
+    if (blocked || !preview || !summary) return;
+    const rowsOf = (kind: RosterSyncRowKind) => preview.rows.filter((row) => row.kind === kind);
+    const lines = [`${preview.termName} 명단을 엑셀과 맞춥니다.`, ""];
+    lines.push(
+      `· 이월 ${summary.carry}명${summary.carryChanged ? ` (반 변경 ${summary.carryChanged}명)` : ""}`
+    );
+    lines.push(
+      `· 추가 ${summary.added}명` +
+        (summary.added
+          ? ` — 새 계정 ${summary.newAccounts}명 · 기존 계정 ${summary.enroll}명` +
+            (summary.returned ? ` · 재등록 ${summary.returned}명` : "")
+          : "")
+    );
+    lines.push(
+      `· 퇴원 ${summary.withdraw}명` +
+        (summary.withdraw ? ` — ${rosterNames(rowsOf("withdraw"))}` : "")
+    );
+    if (summary.drop) {
+      lines.push(`· 반에서만 빠짐 ${summary.drop}명 — ${rosterNames(rowsOf("drop"))}`);
+    }
+    if (summary.keep) {
+      lines.push(`· 엑셀에 없지만 그대로 둠 ${summary.keep}명 — ${rosterNames(rowsOf("keep"))}`);
+    }
+    if (preview.untouched.length) {
+      lines.push(`· 엑셀에 없는 반은 그대로: ${preview.untouched.map((u) => u.subject).join(", ")}`);
+    }
+    lines.push("", "반영할까요?");
+    if (!window.confirm(lines.join("\n"))) return;
+
     setBusy(true);
     setError("");
+    setStaleNotice("");
     try {
       const result = await api.post("/api/admin/roster/import", {
-        term: termId,
-        records: mappedRecords,
-        commit: true,
+        ...payload(true),
+        signature: preview.signature,
       });
       setDone({
         ...result,
@@ -2709,7 +2889,12 @@ function RosterExcelImport({
       });
       await onImported();
     } catch (e: any) {
-      setError(e.message || "명단 반영에 실패했습니다.");
+      if (e.status === 409) {
+        setStaleNotice(e.message);
+        setRefreshTick((n) => n + 1);
+      } else {
+        setError(e.message || "명단 반영에 실패했습니다.");
+      }
     } finally {
       setBusy(false);
     }
@@ -2717,16 +2902,21 @@ function RosterExcelImport({
 
   const groupLabel = (group: RosterSubjectGroup) =>
     group.subject || (group.sheet ? `${group.sheet} 시트 · 반명 없음` : "반명 없음");
-  const allErrors = [
-    ...parseErrors,
-    ...(preview?.errors ?? []),
-    ...(preview?.rows
-      .filter((row) => row.kind === "error")
-      .map((row) => ({ source: row.sources.join(", "), reason: row.notes.join(" · ") })) ?? []),
-  ];
-  const validCount = preview
-    ? preview.summary.existing + preview.summary.newStudents
-    : 0;
+  const allErrors = [...parseErrors, ...(preview?.errors ?? [])];
+  const shownRows = useMemo(
+    () =>
+      (preview?.rows ?? [])
+        .filter((row) => rosterInView(row, view))
+        .sort((a, b) => {
+          const order = (row: RosterImportPreviewRow) =>
+            ROSTER_KIND[row.kind].order + (row.kind === "carry" && !row.changed ? 1 : 0);
+          return order(a) - order(b) || a.name.localeCompare(b.name, "ko");
+        }),
+    [preview, view]
+  );
+  const leaving = (preview?.rows ?? []).filter(
+    (row) => row.kind === "withdraw" || row.kind === "drop"
+  );
   const subjectOptions = (
     <>
       {openList.map((sub) => (
@@ -2745,9 +2935,27 @@ function RosterExcelImport({
       )}
     </>
   );
+  const viewPill = (value: RosterView, tone: "ok" | "warn" | "bad" | "primary" | "muted", label: string) => (
+    <button
+      key={value}
+      onClick={() => setView(value)}
+      style={{
+        border: "none",
+        background: "transparent",
+        padding: 0,
+        cursor: "pointer",
+        borderRadius: 999,
+        outline: view === value ? `2px solid ${T.ink}` : "none",
+        outlineOffset: 1,
+        fontFamily: "inherit",
+      }}
+    >
+      <Pill tone={tone}>{label}</Pill>
+    </button>
+  );
 
   return (
-    <Modal open={open} onClose={close} title="엑셀 명단 가져오기" width={940}>
+    <Modal open={open} onClose={close} title="엑셀 명단 가져오기" width={980}>
       <input
         ref={inputRef}
         type="file"
@@ -2772,8 +2980,8 @@ function RosterExcelImport({
             }}
           >
             <div style={{ color: T.sub, fontSize: 13.5, lineHeight: 1.6 }}>
-              머리행을 자동으로 찾고, 반은 이 학기의 기존 반에서 직접 고릅니다. 실제 반영 전
-              기존·신규·오류를 먼저 보여 줍니다.
+              이 학기 명단을 엑셀과 맞춥니다. 엑셀에 나온 반만 맞추고 다른 반은 그대로 둡니다.
+              반영하기 전에 이월·추가·퇴원 학생을 먼저 보여 줍니다.
               {fileName && <div style={{ color: T.ink, fontWeight: 700 }}>{fileName}</div>}
             </div>
             <Btn
@@ -2803,6 +3011,21 @@ function RosterExcelImport({
           {busy && !records.length && (
             <div style={{ padding: "32px 0", textAlign: "center", color: T.muted }}>
               파일을 읽는 중…
+            </div>
+          )}
+          {staleNotice && (
+            <div
+              style={{
+                color: T.warn,
+                background: T.warnSoft,
+                borderRadius: 10,
+                padding: "10px 12px",
+                marginBottom: 14,
+                fontSize: 13.5,
+                fontWeight: 700,
+              }}
+            >
+              {staleNotice}
             </div>
           )}
           {error && (
@@ -2915,7 +3138,8 @@ function RosterExcelImport({
               {!!undecided.length && (
                 <div style={{ color: T.warn, fontSize: 12.5, marginTop: 10 }}>
                   반을 고르지 않은 엑셀 반이 {undecided.length}개 있습니다. 반을 고르거나
-                  &lsquo;가져오지 않음&rsquo;을 선택해야 반영할 수 있습니다.
+                  &lsquo;가져오지 않음&rsquo;을 선택해야 반영할 수 있습니다. (반이 없으면 학기
+                  설정에서 먼저 추가해 주세요)
                 </div>
               )}
             </div>
@@ -2928,19 +3152,107 @@ function RosterExcelImport({
           )}
           {!!records.length && !mappedRecords.length && !busy && (
             <div style={{ padding: "16px 0", textAlign: "center", color: T.muted, fontSize: 13.5 }}>
-              반을 고르면 기존·신규 학생 미리보기가 나타납니다.
+              반을 고르면 이월·추가·퇴원 미리보기가 나타납니다.
             </div>
           )}
 
-          {preview && !!mappedRecords.length && (
+          {preview && summary && !!mappedRecords.length && (
             <>
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 14 }}>
-                <Pill tone="primary">읽은 학생 {preview.summary.total}명</Pill>
-                <Pill tone="ok">기존 계정 {preview.summary.existing}명</Pill>
-                <Pill tone="primary">신규 계정 {preview.summary.newStudents}명</Pill>
-                <Pill tone={allErrors.length ? "warn" : "muted"}>오류 {allErrors.length}건</Pill>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
+                {viewPill("all", "muted", `엑셀 학생 ${summary.total}명`)}
+                {viewPill(
+                  "carry",
+                  "ok",
+                  `이월 ${summary.carry}명${summary.carryChanged ? ` (반 변경 ${summary.carryChanged})` : ""}`
+                )}
+                {viewPill(
+                  "added",
+                  "primary",
+                  `추가 ${summary.added}명${summary.newAccounts ? ` (새 계정 ${summary.newAccounts})` : ""}`
+                )}
+                {viewPill(
+                  "out",
+                  summary.withdraw || summary.drop ? "bad" : "muted",
+                  `퇴원 ${summary.withdraw}명` +
+                    (summary.drop ? ` · 반에서 빠짐 ${summary.drop}` : "") +
+                    (summary.keep ? ` · 그대로 둠 ${summary.keep}` : "")
+                )}
+                {!!summary.choose && viewPill("choose", "warn", `확인 필요 ${summary.choose}명`)}
+                {!!allErrors.length && <Pill tone="warn">오류 {allErrors.length}건</Pill>}
                 {!!notImported && <Pill tone="muted">가져오지 않음 {notImported}명</Pill>}
                 {previewing && <Pill tone="muted">다시 대조하는 중…</Pill>}
+              </div>
+
+              {/* 반영 전 경고: 퇴원·반에서 빠짐 · 같은 이름 확인 · 손대지 않는 반 */}
+              <div
+                style={{
+                  display: "grid",
+                  gap: 6,
+                  marginBottom: 12,
+                  padding: "10px 12px",
+                  borderRadius: 10,
+                  fontSize: 13,
+                  lineHeight: 1.6,
+                  background: leaving.length ? T.badSoft : "#F6F8FB",
+                  color: leaving.length ? T.bad : T.sub,
+                }}
+              >
+                {leaving.length ? (
+                  <div>
+                    <b>
+                      엑셀에 없는 재원생 {leaving.length}명을{" "}
+                      {summary.drop ? "퇴원 처리하거나 그 반에서 뺍니다" : "퇴원 처리합니다"}:
+                    </b>{" "}
+                    {leaving
+                      .map((row) =>
+                        row.kind === "drop"
+                          ? `${row.name}(${row.before.filter((s) => !row.after.includes(s)).join(", ")}만 빠짐)`
+                          : `${row.name}(${row.before.join(", ")})`
+                      )
+                      .join(", ")}
+                  </div>
+                ) : (
+                  <div>
+                    {withdraw
+                      ? "엑셀에 없어서 퇴원 처리할 재원생은 없습니다."
+                      : "엑셀에 없는 재원생도 퇴원 처리하지 않고 그대로 둡니다."}
+                  </div>
+                )}
+                <label
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 6,
+                    color: T.ink,
+                    fontWeight: 650,
+                    cursor: "pointer",
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={withdraw}
+                    disabled={busy}
+                    onChange={(e) => setWithdraw(e.target.checked)}
+                  />
+                  엑셀에 없는 재원생 퇴원 처리
+                  <span style={{ color: T.sub, fontWeight: 500 }}>
+                    (엑셀에 나온 반의 학생만 · 퇴원해도 지난 기록은 남습니다)
+                  </span>
+                </label>
+                {!!preview.untouched.length && (
+                  <div style={{ color: T.sub }}>
+                    엑셀에 없는 반은 손대지 않습니다:{" "}
+                    {preview.untouched
+                      .map((u) => `${u.subject}${u.students ? ` (재원 ${u.students}명)` : ""}`)
+                      .join(", ")}
+                  </div>
+                )}
+                {!!summary.choose && (
+                  <div style={{ color: T.warn, fontWeight: 700 }}>
+                    같은 이름의 기존 계정이 있는 학생 {summary.choose}명은 같은 학생인지 표에서
+                    골라 주세요. 고르기 전에는 반영할 수 없습니다.
+                  </div>
+                )}
               </div>
 
               <div
@@ -2951,7 +3263,7 @@ function RosterExcelImport({
                   borderRadius: 12,
                 }}
               >
-                <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 820, fontSize: 13 }}>
+                <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 900, fontSize: 13 }}>
                   <thead style={{ position: "sticky", top: 0, zIndex: 1 }}>
                     <tr style={{ background: "#F6F8FB" }}>
                       {["구분", "이름", "학교·학년", "학부모 번호", "반", "아이디", "확인"].map((head) => (
@@ -2971,37 +3283,92 @@ function RosterExcelImport({
                     </tr>
                   </thead>
                   <tbody>
-                    {preview.rows.map((row) => (
-                      <tr key={row.key} style={{ borderBottom: `1px solid ${T.line}` }}>
-                        <td style={{ padding: "9px 10px", whiteSpace: "nowrap" }}>
-                          <Pill tone={row.kind === "error" ? "bad" : row.kind === "existing" ? "ok" : "primary"}>
-                            {row.kind === "error" ? "확인 필요" : row.kind === "existing" ? "기존" : "신규"}
-                          </Pill>
-                        </td>
-                        <td style={{ padding: "9px 10px", fontWeight: 750 }}>{row.name}</td>
-                        <td style={{ padding: "9px 10px", color: T.sub, whiteSpace: "nowrap" }}>
-                          {row.school || "—"} {row.grade && `· ${row.grade}`}
-                        </td>
-                        <td style={{ padding: "9px 10px", color: T.sub, fontFamily: "monospace" }}>
-                          {row.phone}
-                        </td>
-                        <td style={{ padding: "9px 10px", color: T.sub }}>
-                          {row.subjects.join(", ")}
-                        </td>
-                        <td style={{ padding: "9px 10px", color: T.sub, whiteSpace: "nowrap" }}>
-                          {row.username || "—"}
-                        </td>
-                        <td style={{ padding: "9px 10px", color: T.sub, maxWidth: 220 }}>
-                          {row.kind === "existing"
-                            ? row.alreadyEnrolled
-                              ? "현재 학기 반 추가"
-                              : "현재 학기 등록"
-                            : row.notes.join(" · ") || "—"}
-                        </td>
-                      </tr>
-                    ))}
+                    {shownRows.map((row) => {
+                      const meta = ROSTER_KIND[row.kind];
+                      return (
+                        <tr key={row.key} style={{ borderBottom: `1px solid ${T.line}` }}>
+                          <td style={{ padding: "9px 10px", whiteSpace: "nowrap" }}>
+                            <Pill tone={meta.tone}>
+                              {row.kind === "carry" && row.changed
+                                ? "이월 · 반 변경"
+                                : row.kind === "keep" && row.notes.some((n) => n.includes("보류"))
+                                ? "퇴원 보류"
+                                : meta.label}
+                            </Pill>
+                          </td>
+                          <td style={{ padding: "9px 10px", fontWeight: 750 }}>{row.name}</td>
+                          <td style={{ padding: "9px 10px", color: T.sub, whiteSpace: "nowrap" }}>
+                            {row.school || "—"} {row.grade && `· ${row.grade}`}
+                          </td>
+                          <td style={{ padding: "9px 10px", color: T.sub, fontFamily: "monospace" }}>
+                            {row.phone}
+                          </td>
+                          <td style={{ padding: "9px 10px", color: T.sub }}>
+                            <RosterSubjectChange row={row} />
+                          </td>
+                          <td style={{ padding: "9px 10px", color: T.sub, whiteSpace: "nowrap" }}>
+                            {row.username || "—"}
+                          </td>
+                          <td style={{ padding: "9px 10px", color: T.sub, maxWidth: 300 }}>
+                            {row.kind === "choose" && (
+                              <select
+                                style={{
+                                  ...inputBase,
+                                  padding: "6px 8px",
+                                  fontSize: 12.5,
+                                  marginBottom: 4,
+                                  borderColor: links[row.key] ? T.line : T.warn,
+                                  background: links[row.key] ? "#fff" : T.warnSoft,
+                                }}
+                                value={links[row.key] ?? ""}
+                                disabled={busy}
+                                onChange={(e) =>
+                                  setLinks((prev) => ({ ...prev, [row.key]: e.target.value }))
+                                }
+                              >
+                                <option value="">같은 학생인지 고르기…</option>
+                                {(row.options ?? []).map((option) => (
+                                  <option key={option.studentId} value={option.studentId}>
+                                    같은 학생: {option.username} · {option.school || "학교 없음"} ·{" "}
+                                    {option.phone || "번호 없음"}
+                                    {option.lastEnrollment ? ` · ${option.lastEnrollment}` : ""}
+                                  </option>
+                                ))}
+                                {row.allowNew && (
+                                  <option value="new">다른 학생 → 새 계정 만들기</option>
+                                )}
+                              </select>
+                            )}
+                            {row.notes.join(" · ") || (row.kind === "choose" ? "" : "—")}
+                            {row.kind !== "choose" && !!links[row.key] && (
+                              <div style={{ marginTop: 4 }}>
+                                <Btn
+                                  size="sm"
+                                  variant="ghost"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    setLinks((prev) => {
+                                      const next = { ...prev };
+                                      delete next[row.key];
+                                      return next;
+                                    })
+                                  }
+                                >
+                                  {links[row.key] === "new" ? "새 계정으로 고름" : "같은 학생으로 고름"} · 다시 고르기
+                                </Btn>
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
+                {!shownRows.length && (
+                  <div style={{ padding: "20px 0", textAlign: "center", color: T.muted }}>
+                    해당하는 학생이 없습니다.
+                  </div>
+                )}
               </div>
 
               {!!allErrors.length && (
@@ -3036,13 +3403,15 @@ function RosterExcelImport({
                 }}
               >
                 <span style={{ fontSize: 12.5, color: T.sub }}>
-                  기존 계정 정보는 바꾸지 않습니다. 반은 위에서 고른 기존 반으로만 등록됩니다.
+                  기존 계정의 이름·학교·번호·비밀번호는 바꾸지 않습니다. 반영 전에 한 번 더 확인합니다.
                 </span>
-                <Btn
-                  disabled={busy || previewing || !!undecided.length || validCount === 0}
-                  onClick={commit}
-                >
-                  <Save size={16} /> {busy ? "반영 중…" : `${validCount}명 확정 반영`}
+                <Btn disabled={blocked} onClick={commit}>
+                  <Save size={16} />{" "}
+                  {busy
+                    ? "반영 중…"
+                    : `반영하기 (이월 ${summary.carry} · 추가 ${summary.added} · 퇴원 ${
+                        summary.withdraw + summary.drop
+                      })`}
                 </Btn>
               </div>
             </>
@@ -3051,10 +3420,14 @@ function RosterExcelImport({
       ) : (
         <div style={{ textAlign: "center", padding: "18px 0 6px" }}>
           <div style={{ fontSize: 20, fontWeight: 850, color: T.ink, marginBottom: 10 }}>
-            명단 반영을 마쳤습니다
+            명단을 엑셀과 맞췄습니다
           </div>
           <div style={{ color: T.sub, lineHeight: 1.8, marginBottom: 18 }}>
-            신규 계정 {done.createdStudents}명 · 새 학기 등록 {done.newEnrollments}명 · 기존 등록 반 추가 {done.updatedEnrollments}명
+            이월 {done.carried}명{done.moved ? ` (반 변경 ${done.moved}명)` : ""} · 추가{" "}
+            {done.enrolled + done.returned}명 (새 계정 {done.createdStudents}명
+            {done.returned ? ` · 재등록 ${done.returned}명` : ""}) · 퇴원 {done.withdrawn}명
+            {!!done.dropped && <div>엑셀에 나온 반에서만 뺀 학생 {done.dropped}명</div>}
+            {!!done.kept && <div>엑셀에 없지만 그대로 둔 학생 {done.kept}명</div>}
             {!!done.notImported && <div>가져오지 않음으로 고른 {done.notImported}명은 제외했습니다.</div>}
             {!!done.skipped && <div>오류 {done.skipped}건은 반영하지 않았습니다.</div>}
           </div>
@@ -5308,6 +5681,8 @@ function AdminTerms({
 
 type SubjectRow = {
   subject: string;
+  /** 저장된 반이면 저장된 이름 (이름을 바꾸면 subject 만 바뀐다). 새로 추가한 반은 없음 */
+  origin?: string;
   dates: string[];
   closed: boolean;
   /** 과제 두 칸 이름 (입력 중에는 빈 칸도 둔다 — 저장할 때 기본 이름으로 채운다) */
@@ -5323,6 +5698,7 @@ function buildSubjectRows(term: TermInfo): SubjectRow[] {
   const closed = new Set(term.closedSubjects ?? []);
   return term.subjects.map((subject) => ({
     subject,
+    origin: subject,
     dates: [
       ...(bySubject[subject] ?? (hasSubjectDates ? [] : term.clinicDates)),
     ].sort(),
@@ -5358,6 +5734,9 @@ function TermSettingsForm({
   // 창을 열 때의 과제 항목 이름. 저장할 때 여기서 바뀐 반만 보낸다.
   const [initialHwLabels] = useState(() => term.hwLabelsBySubject ?? {});
   const [newSubject, setNewSubject] = useState("");
+  // 이름을 바꾸는 중인 반과 입력값
+  const [renaming, setRenaming] = useState<{ subject: string; value: string } | null>(null);
+  const [renameError, setRenameError] = useState("");
   const [dateDraft, setDateDraft] = useState<Record<string, string>>({});
   // 기간 + 요일로 한 번에 넣기 (클리닉은 보통 매주 같은 요일이라 하나씩 넣으면 번거롭다)
   const [bulkFrom, setBulkFrom] = useState<Record<string, string>>({});
@@ -5422,7 +5801,57 @@ function TermSettingsForm({
     setRows((p) => p.filter((r) => r.subject !== row.subject));
   };
 
+  // 학교 성적 입력은 반 이름으로 대상 학생을 고르므로 그 반은 이름을 바꾸지 않는다.
+  const renameLocked = (row: SubjectRow) =>
+    !!row.origin && !!term.schoolExamInput && isSchoolExamSubject(row.origin);
+
+  const applyRename = () => {
+    if (!renaming) return;
+    const from = renaming.subject;
+    const to = renaming.value.trim();
+    const row = rows.find((r) => r.subject === from);
+    if (!row || to === from) {
+      setRenaming(null);
+      setRenameError("");
+      return;
+    }
+    const problem = subjectNameProblem(to);
+    if (problem) return setRenameError(problem);
+    if (rows.some((r) => r.subject === to)) return setRenameError("같은 이름의 반이 이미 있습니다.");
+    // 저장된 다른 반의 이름으로 바꾸면 기록이 섞인다 (지운 반 포함). 원래 이름으로 되돌리는 것은 된다.
+    if (row.origin && row.origin !== to && term.subjects.includes(to)) {
+      return setRenameError("이 학기에 저장된 다른 반 이름입니다. 다른 이름을 써 주세요.");
+    }
+    setRows((p) => p.map((r) => (r.subject === from ? { ...r, subject: to } : r)));
+    // 반 이름을 키로 쓰는 입력 중인 값도 따라 옮긴다.
+    const move = <V,>(set: React.Dispatch<React.SetStateAction<Record<string, V>>>) =>
+      set((p) => {
+        if (!(from in p)) return p;
+        const { [from]: value, ...rest } = p;
+        return { ...rest, [to]: value };
+      });
+    move(setDateDraft);
+    move(setBulkFrom);
+    move(setBulkTo);
+    move(setBulkDays);
+    setRenaming(null);
+    setRenameError("");
+  };
+
+  const renamed = rows.filter((r) => r.origin && r.origin !== r.subject);
+
   const save = async () => {
+    // 반 이름 변경은 이 학기의 기록까지 바꾸므로 한 번 더 확인한다.
+    if (
+      renamed.length &&
+      !window.confirm(
+        "반 이름을 바꿉니다.\n\n" +
+          renamed.map((r) => `· ${r.origin} → ${r.subject}`).join("\n") +
+          "\n\n이 학기의 학생 등록·클리닉 기록·테스트·시험지 파일의 반 이름도 함께 바뀝니다. 저장할까요?"
+      )
+    ) {
+      return;
+    }
     setSaving(true);
     try {
       const patch: Record<string, unknown> = {
@@ -5432,11 +5861,18 @@ function TermSettingsForm({
         subjects: rows.map((r) => r.subject),
         closedSubjects: rows.filter((r) => r.closed).map((r) => r.subject),
       };
+      if (renamed.length) {
+        patch.renameSubjects = renamed.map((r) => ({ from: r.origin, to: r.subject }));
+      }
       // 과제 항목 이름은 이 창에서 바꾼 반만 보낸다 (서버가 저장된 값에 합친다 — 그사이
       // 클리닉 현황에서 바꾼 다른 반 이름을 옛 값으로 덮어쓰지 않도록). 빠진 반은 서버가 정리한다.
+      // 이름을 바꾼 반은 원래 이름의 값과 비교한다 (서버가 이름과 함께 옮긴다).
       const changedHwLabels = rows
-        .map((r) => [r.subject, normalizeHwLabels(r.hwLabels)] as const)
-        .filter(([subject, labels]) => !sameHwLabels(labels, hwLabelsFor(initialHwLabels, subject)));
+        .map((r) => [r.subject, normalizeHwLabels(r.hwLabels), r.origin ?? r.subject] as const)
+        .filter(
+          ([, labels, origin]) => !sameHwLabels(labels, hwLabelsFor(initialHwLabels, origin))
+        )
+        .map(([subject, labels]) => [subject, labels] as const);
       if (changedHwLabels.length) {
         patch.hwLabelsBySubject = Object.fromEntries(changedHwLabels);
       }
@@ -5492,7 +5928,7 @@ function TermSettingsForm({
           <div style={{ display: "grid", gap: 8 }}>
             {rows.map((row) => (
               <details
-                key={row.subject}
+                key={row.origin ? `o:${row.origin}` : `n:${row.subject}`}
                 style={{
                   border: `1px solid ${T.line}`,
                   borderRadius: 10,
@@ -5515,6 +5951,9 @@ function TermSettingsForm({
                     <Pill tone={row.closed ? "muted" : "ok"}>
                       {row.closed ? "종료" : "진행중"}
                     </Pill>
+                    {row.origin && row.origin !== row.subject && (
+                      <Pill tone="warn">이름 변경 · 원래 {row.origin}</Pill>
+                    )}
                     <span style={{ color: T.muted, fontSize: 12.5, fontWeight: 600 }}>
                       클리닉 {row.dates.length}일 · 과제{" "}
                       {normalizeHwLabels(row.hwLabels).join(" / ")}
@@ -5537,10 +5976,76 @@ function TermSettingsForm({
                   >
                     {row.closed ? "진행 시작" : "진행 종료"}
                   </Btn>
+                  <Btn
+                    size="sm"
+                    variant="outline"
+                    disabled={renameLocked(row)}
+                    title={
+                      renameLocked(row)
+                        ? "학교 성적 입력에 쓰는 반이라 이름을 바꿀 수 없습니다"
+                        : undefined
+                    }
+                    onClick={() => {
+                      setRenaming({ subject: row.subject, value: row.subject });
+                      setRenameError("");
+                    }}
+                  >
+                    <Pencil size={14} />이름 변경
+                  </Btn>
                   <Btn size="sm" variant="danger" onClick={() => removeSubject(row)}>
                     <Trash2 size={14} />반 삭제
                   </Btn>
                 </div>
+
+                {renaming?.subject === row.subject && (
+                  <div style={{ marginTop: 8 }}>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <input
+                        autoFocus
+                        style={{ ...inputBase, flex: 1, padding: "7px 9px", fontSize: 13.5 }}
+                        value={renaming.value}
+                        maxLength={SUBJECT_NAME_MAX_LENGTH}
+                        placeholder="새 반 이름"
+                        onChange={(e) => {
+                          setRenaming({ subject: row.subject, value: e.target.value });
+                          setRenameError("");
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            applyRename();
+                          } else if (e.key === "Escape") {
+                            e.preventDefault();
+                            setRenaming(null);
+                            setRenameError("");
+                          }
+                        }}
+                      />
+                      <Btn size="sm" variant="soft" onClick={applyRename}>
+                        바꾸기
+                      </Btn>
+                      <Btn
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => {
+                          setRenaming(null);
+                          setRenameError("");
+                        }}
+                      >
+                        취소
+                      </Btn>
+                    </div>
+                    {renameError && (
+                      <div style={{ color: T.bad, fontSize: 12.5, marginTop: 4 }}>{renameError}</div>
+                    )}
+                  </div>
+                )}
+                {row.origin && row.origin !== row.subject && (
+                  <div style={{ color: T.warn, fontSize: 12.5, marginTop: 8, lineHeight: 1.5 }}>
+                    저장하면 &lsquo;{row.origin}&rsquo; → &lsquo;{row.subject}&rsquo;(으)로 바뀌고, 이
+                    학기의 학생 등록·클리닉 기록·테스트·시험지 파일의 반 이름도 함께 바뀝니다.
+                  </div>
+                )}
 
                 {/* 과제 두 칸 이름 — 수업마다 다르다 (비우면 교재 / 부교재) */}
                 <div
@@ -5728,7 +6233,8 @@ function TermSettingsForm({
           </Btn>
         </div>
         <div style={{ color: T.sub, fontSize: 12.5, marginTop: 6 }}>
-          반 이름은 학생 등록·기록과 연결되어 있어 여기서 바꿀 수 없습니다.
+          반 이름은 위의 각 반에서 &lsquo;이름 변경&rsquo;으로 바꿀 수 있습니다. 저장하면 이 학기
+          기록의 반 이름도 함께 바뀝니다.
         </div>
       </Field>
 
@@ -6113,6 +6619,15 @@ export function AdminPortal({ onLogout }: { onLogout: () => void }) {
   const updateTerm = async (id: string, patch: any) => {
     try {
       await api.patch(`/api/admin/terms/${id}`, patch);
+      const renames: { from: string; to: string }[] = patch.renameSubjects ?? [];
+      if (renames.length) {
+        // 다른 탭에서 고른 반이 이름이 바뀐 반이면 새 이름으로 이어 보여 준다.
+        const saved = ls.get(LS_SUBJECT);
+        const moved = renames.find((r) => r.from === saved);
+        if (moved) ls.set(LS_SUBJECT, moved.to);
+        // 명단·기록에도 반 이름이 들어 있으니 지금 학기면 다시 불러온다.
+        if (id === termId) await Promise.all([reloadStudents(), reloadSessions(), reloadTestMax()]);
+      }
       const ts = await reloadTerms();
       // 활성 전환 시 그 학기로 이동
       if (patch.active) setTermId(id);

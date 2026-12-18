@@ -25,8 +25,8 @@ export interface ParseResult {
   records: RosterRecord[];
   /** 머리행에서 찾은 열 (없으면 -1) */
   columns: Record<string, number>;
-  /** 읽지 못한 줄 */
-  errors: { line: number; reason: string; raw: string }[];
+  /** 읽지 못한 줄. name 은 이름까지는 읽은 경우 (그 학생을 퇴원시키지 않도록 쓴다) */
+  errors: { line: number; reason: string; raw: string; name?: string }[];
 }
 
 /** 열 이름 후보. 앞쪽이 우선한다. */
@@ -147,7 +147,10 @@ export function parseRoster(rows: SheetRows): ParseResult {
       continue;
     }
 
-    const name = squeeze(at(row, "name"));
+    // 동명이인을 가르려고 이름 뒤에 번호 끝자리를 붙인 파일이 있다 ("최호준5477").
+    // 학생은 이름+학부모 번호로 찾으므로 숫자는 떼고 읽는다.
+    const rawName = squeeze(at(row, "name"));
+    const name = rawName.replace(/\d+$/, "");
     if (!name) continue; // 빈 줄·합계 줄
     // 머리행이 중간에 다시 나오는 파일도 있다
     if (COLUMN_ALIASES.name.includes(name)) continue;
@@ -163,11 +166,13 @@ export function parseRoster(rows: SheetRows): ParseResult {
         line,
         reason: note || "학부모 번호가 없습니다.",
         raw: `${name} ${school}`.trim(),
+        name,
       });
       continue;
     }
 
     const notes = [note];
+    if (name !== rawName) notes.push(`이름 뒤 숫자 ${rawName.slice(name.length)} 뺌`);
     if (!school) notes.push("학교 없음");
     if (!grade) notes.push("학년 없음");
 
