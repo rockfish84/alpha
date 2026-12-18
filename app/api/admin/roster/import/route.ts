@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import bcrypt from "bcryptjs";
 import { requireAdmin } from "@/lib/auth";
 import { dbConnect } from "@/lib/db";
-import { Enrollment, Student, Term } from "@/lib/models";
+import { Enrollment, Parent, Student, Term } from "@/lib/models";
 import { ensureParent } from "@/lib/parents";
 import {
   consolidateRosterRecords,
@@ -12,6 +12,7 @@ import {
   normalizeRosterPhone,
   planRosterSync,
   rosterIdentityKey,
+  rosterPhoneChange,
   rosterUsernameBase,
   type ImportCandidate,
   type ImportInputError,
@@ -28,9 +29,11 @@ type AccountOption = {
   username: string;
   school: string;
   phone: string;
-  /** 가장 최근 등록 (예: "2026 2학기 · 고1 · 고1 공수2") */
-  lastEnrollment: string;
+  /** 가장 최근 등록 (이 학기 포함). 없으면 null */
+  last: LastEnrollment | null;
 };
+
+type LastEnrollment = { term: string; grade: string; subjects: string[]; left: boolean };
 
 type PlanRow = {
   /** 엑셀 학생: 이름+번호 key, 명단에만 있는 학생: "id:<studentId>" */
@@ -52,6 +55,11 @@ type PlanRow = {
   options?: AccountOption[];
   /** kind = choose: '다른 학생 → 새 계정'도 고를 수 있는지 */
   allowNew?: boolean;
+  /** 같은 이름 계정 중에서 고른 값 (기존 학생 id | "new" | 아직 안 고름 "").
+   *  고른 뒤에도 options 를 함께 보내 화면에서 비교·변경할 수 있게 한다. */
+  link?: string;
+  /** 계정의 학부모 번호를 엑셀 번호(phone)로 바꿀 때, 바꾸기 전 번호 */
+  phoneFrom?: string;
 };
 
 type SyncPlan = {
@@ -75,6 +83,7 @@ type SyncPlan = {
     drop: number;
     keep: number;
     choose: number;
+    phoneChanged: number;
     errors: number;
   };
   /** 미리보기와 반영 사이에 명단이 바뀌었는지 확인하는 값 */
@@ -150,6 +159,8 @@ async function makePlan(
   }
   const resolved = new Map<string, string | null>();
   const choosing: { candidate: ImportCandidate; pool: any[]; allowNew: boolean }[] = [];
+  // 같은 이름 계정과 비교해 관리자가 고른 학생 (고른 뒤에도 화면에서 비교·변경할 수 있게)
+  const chosen = new Map<string, { pool: any[]; allowNew: boolean; link: string }>();
   for (const candidate of candidates) {
     const exact = byIdentity.get(candidate.key) ?? [];
     if (exact.length === 1) {
@@ -168,11 +179,13 @@ async function makePlan(
     const link = opts.links[candidate.key];
     if (link === "new" && allowNew) {
       resolved.set(candidate.key, null);
+      chosen.set(candidate.key, { pool, allowNew, link });
       continue;
     }
     if (link && pool.some((student) => String(student._id) === link)) {
       claimed.set(link, candidate.key);
       resolved.set(candidate.key, link);
+      chosen.set(candidate.key, { pool, allowNew, link });
       continue;
     }
     choosing.push({ candidate, pool, allowNew });
@@ -228,35 +241,49 @@ async function makePlan(
   for (const action of actions) {
     if (action.kind === "enroll" && action.studentId) infoIds.add(action.studentId);
   }
-  for (const { pool } of choosing) for (const student of pool) infoIds.add(String(student._id));
-  const lastEnrollment = new Map<string, string>();
+  for (const { pool } of [...choosing, ...chosen.values()]) {
+    for (const student of pool) infoIds.add(String(student._id));
+  }
+  const lastOf = new Map<string, LastEnrollment>();
   if (infoIds.size) {
     const [history, terms] = await Promise.all([
-      Enrollment.find({ student: { $in: [...infoIds] }, term: { $ne: term._id } })
+      Enrollment.find({ student: { $in: [...infoIds] } })
         .select({ student: 1, term: 1, grade: 1, subjects: 1, status: 1 })
         .lean(),
       Term.find({}).select({ name: 1, order: 1 }).lean(),
     ]);
     const termOf = new Map(terms.map((t) => [String(t._id), t]));
-    const latest = new Map<string, { order: number; text: string }>();
+    const order = new Map<string, number>();
     for (const e of history) {
       const t = termOf.get(String(e.term));
       if (!t) continue;
-      const order = Number(t.order ?? 0);
-      const text = [
-        t.name,
-        e.grade,
-        (e.subjects ?? []).join(", "),
-        e.status === "퇴원" ? "퇴원" : "",
-      ]
-        .filter(Boolean)
-        .join(" · ");
       const id = String(e.student);
-      const prev = latest.get(id);
-      if (!prev || order > prev.order) latest.set(id, { order, text });
+      const rank = Number(t.order ?? 0);
+      if (order.has(id) && order.get(id)! >= rank) continue;
+      order.set(id, rank);
+      lastOf.set(id, {
+        term: String(t.name ?? ""),
+        grade: String(e.grade ?? ""),
+        subjects: (e.subjects ?? []).map(String),
+        left: e.status === "퇴원",
+      });
     }
-    for (const [id, value] of latest) lastEnrollment.set(id, value.text);
   }
+  const lastText = (id: string) => {
+    const last = lastOf.get(id);
+    return last
+      ? [last.term, last.grade, last.subjects.join(", "), last.left ? "퇴원" : ""]
+          .filter(Boolean)
+          .join(" · ")
+      : "";
+  };
+  const optionOf = (student: any): AccountOption => ({
+    studentId: String(student._id),
+    username: String(student.username ?? ""),
+    school: String(student.school ?? ""),
+    phone: String(student.phone ?? ""),
+    last: lastOf.get(String(student._id)) ?? null,
+  });
 
   const candidateOf = new Map(candidates.map((c) => [c.key, c]));
   const rows: PlanRow[] = [];
@@ -266,14 +293,24 @@ async function makePlan(
       const student = action.studentId ? studentById.get(action.studentId) : null;
       const notes = [...candidate.notes];
       if (action.kind === "enroll") {
-        const last = lastEnrollment.get(action.studentId!);
+        const last = lastText(action.studentId!);
         notes.unshift(last ? `지난 등록: ${last}` : "이 학기 처음 등록");
+      }
+      // 같은 학생인데 학교가 엑셀과 다르면 알려 준다 (계정의 학교는 바꾸지 않는다)
+      const accountSchool = String(student?.school ?? "").replace(/\s/g, "");
+      if (student && candidate.school && accountSchool !== candidate.school) {
+        notes.push(`학교 다름: 계정 ${accountSchool || "없음"} · 엑셀 ${candidate.school}`);
       }
       if (action.kind === "return") {
         notes.unshift(`이 학기 퇴원했던 학생 (당시 반: ${action.before.join(", ") || "없음"})`);
       }
-      if (student && normalizeRosterPhone(student.phone) !== candidate.phone) {
-        notes.push(`계정의 학부모 번호 ${student.phone || "없음"} (바꾸지 않음)`);
+      // 같은 학생이면 학부모 번호는 엑셀 번호로 맞춘다.
+      const phoneFrom =
+        student && rosterPhoneChange(student.phone, candidate.phone)
+          ? String(student.phone ?? "")
+          : undefined;
+      if (phoneFrom !== undefined) {
+        notes.push(`학부모 번호 바뀜: ${phoneFrom || "없음"} → ${candidate.phone}`);
       }
       rows.push({
         key: candidate.key,
@@ -292,6 +329,14 @@ async function makePlan(
         changed: action.changed,
         sources: candidate.sources,
         notes,
+        phoneFrom,
+        ...(chosen.has(candidate.key)
+          ? {
+              options: chosen.get(candidate.key)!.pool.map(optionOf),
+              allowNew: chosen.get(candidate.key)!.allowNew,
+              link: chosen.get(candidate.key)!.link,
+            }
+          : {}),
       });
       continue;
     }
@@ -337,17 +382,12 @@ async function makePlan(
       notes: [
         ...candidate.notes,
         allowNew
-          ? "학부모 번호가 다른 같은 이름의 기존 계정이 있습니다. 같은 학생인지 골라 주세요."
-          : "이름·학부모 번호가 같은 기존 계정이 여럿입니다. 어느 계정인지 골라 주세요.",
+          ? "학부모 번호가 다른 같은 이름의 기존 계정이 있음"
+          : "이름·학부모 번호가 같은 기존 계정이 여럿",
       ],
-      options: pool.map((student) => ({
-        studentId: String(student._id),
-        username: String(student.username ?? ""),
-        school: String(student.school ?? ""),
-        phone: String(student.phone ?? ""),
-        lastEnrollment: lastEnrollment.get(String(student._id)) ?? "",
-      })),
+      options: pool.map(optionOf),
       allowNew,
+      link: "",
     });
   }
 
@@ -370,9 +410,14 @@ async function makePlan(
         covered,
         rows
           .map((row) =>
-            [row.kind, row.studentId ?? row.key, row.username, row.grade, row.after.join("\u0001")].join(
-              "\u0000"
-            )
+            [
+              row.kind,
+              row.studentId ?? row.key,
+              row.username,
+              row.grade,
+              row.after.join("\u0001"),
+              row.phoneFrom !== undefined ? row.phone : "",
+            ].join("\u0000")
           )
           .sort(),
       ])
@@ -399,6 +444,7 @@ async function makePlan(
       drop: count("drop"),
       keep: count("keep"),
       choose: count("choose"),
+      phoneChanged: rows.filter((row) => row.phoneFrom !== undefined).length,
       errors: consolidated.errors.length,
     },
     signature,
@@ -410,6 +456,7 @@ async function makePlan(
 //   commit=true:  같은 계산을 다시 해 미리보기와 같을 때만(signature) 반영
 //   records[].subject 는 이 학기의 기존 반이어야 한다. 새 반은 만들지 않는다.
 //   links:    { [엑셀 학생 key]: 기존 학생 id | "new" } — 같은 이름 계정이 있을 때 고른 값
+//             (같은 학생으로 고르면 그 계정의 학부모 번호를 엑셀 번호로 바꾼다)
 //   withdraw: 엑셀이 다루는 반에서 엑셀에 없는 재원생을 퇴원 처리할지 (기본 true)
 //   held:     [{ name, why }] — 엑셀에 이름은 있지만 이번에 반영하지 않는 행 (퇴원 보류)
 export async function POST(req: Request) {
@@ -492,6 +539,7 @@ export async function POST(req: Request) {
     moved: 0,
     withdrawn: 0,
     dropped: 0,
+    phoneChanged: 0,
   };
 
   // 엑셀 학생 먼저, 퇴원은 맨 끝에 한다. 중간에 끊기면 같은 파일을 다시 올려 마저 맞추면 된다.
@@ -511,7 +559,20 @@ export async function POST(req: Request) {
       if (!student) throw new Error(`${row.name} 학생 계정이 처리 중 사라졌습니다.`);
     }
 
-    // 기존 학생의 이름·학교·번호·비밀번호는 건드리지 않는다. 이 학기 등록만 맞춘다.
+    // 기존 학생의 이름·학교·아이디·비밀번호는 건드리지 않는다. 학부모 번호만 엑셀 번호로 맞추고,
+    // 이 학기 등록을 맞춘다. 새 번호로는 학부모 계정 안내를 보낸 적이 없으므로 '미전송'으로 돌린다
+    // (학부모 계정의 아이디·비밀번호는 그대로 — 안내 탭에서 새 번호로 다시 보내면 된다).
+    if (row.kind !== "new" && row.phoneFrom !== undefined) {
+      const r = await Student.updateOne(
+        { _id: student._id },
+        { $set: { phone: normalizeRosterPhone(row.phone) } }
+      );
+      result.phoneChanged += r.modifiedCount;
+      await Parent.updateOne(
+        { student: student._id },
+        { $set: { noticeSentAt: null, noticeSentTo: "", noticeTracked: true } }
+      );
+    }
     const set: Record<string, unknown> = { subjects: row.after, status: "재원" };
     if (row.grade) set.grade = row.grade;
     await Enrollment.updateOne(

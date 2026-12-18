@@ -34,6 +34,15 @@ export const rosterIdentityKey = (name: unknown, phone: unknown) =>
   `${normalizeRosterName(name)}\u0000${normalizeRosterPhone(phone)}`;
 
 /**
+ * 같은 학생의 학부모 번호는 엑셀 번호로 맞춘다. 숫자가 다를 때만 새 번호(숫자만)를 돌려준다.
+ * (표기만 다른 "010-1234-5678" / "01012345678" 은 바꾸지 않는다)
+ */
+export function rosterPhoneChange(current: unknown, excel: unknown): string | null {
+  const next = normalizeRosterPhone(excel);
+  return next && normalizeRosterPhone(current) !== next ? next : null;
+}
+
+/**
  * 엑셀의 여러 행/시트에 반복된 학생을 이름+학부모 번호로 한 명으로 합친다.
  * 반은 합집합으로 만들고, 서로 다른 학교·학년은 자동으로 덮지 않고 메모에 남긴다.
  * allowedSubjects 를 주면 그 목록(학기의 기존 반)에 없는 반은 오류로 뺀다.

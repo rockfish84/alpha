@@ -7,6 +7,7 @@ import {
   nextRosterUsername,
   planRosterSync,
   rosterIdentityKey,
+  rosterPhoneChange,
   rosterSubjectGroups,
 } from "../lib/roster-import";
 
@@ -223,4 +224,11 @@ test("명단 맞추기: 퇴원 처리를 끄거나 보류한 학생은 그대로
   assert.equal(held.find((a) => a.studentId === "A")?.kind, "keep");
   assert.equal(held.find((a) => a.studentId === "A")?.reason, "읽지 못한 행에 같은 이름");
   assert.equal(held.find((a) => a.studentId === "B")?.kind, "withdraw");
+});
+
+test("같은 학생의 학부모 번호는 엑셀 번호로 맞춘다 (표기만 다르면 그대로)", () => {
+  assert.equal(rosterPhoneChange("01065899868", "010-9307-1691"), "01093071691");
+  assert.equal(rosterPhoneChange("010-6589-9868", "01065899868"), null);
+  assert.equal(rosterPhoneChange("", "01012345678"), "01012345678");
+  assert.equal(rosterPhoneChange("01012345678", ""), null);
 });

@@ -2536,9 +2536,14 @@ type RosterImportPreviewRow = {
     username: string;
     school: string;
     phone: string;
-    lastEnrollment: string;
+    /** 가장 최근 등록 (이 학기 포함) */
+    last: { term: string; grade: string; subjects: string[]; left: boolean } | null;
   }[];
   allowNew?: boolean;
+  /** 같은 이름 계정 중 고른 값 (기존 학생 id | "new" | 아직 안 고름 "") */
+  link?: string;
+  /** 계정의 학부모 번호를 엑셀 번호(phone)로 바꿀 때, 바꾸기 전 번호 */
+  phoneFrom?: string;
 };
 
 type RosterImportPreview = {
@@ -2560,6 +2565,7 @@ type RosterImportPreview = {
     drop: number;
     keep: number;
     choose: number;
+    phoneChanged: number;
     errors: number;
   };
   signature: string;
@@ -2626,6 +2632,149 @@ function RosterSubjectChange({ row }: { row: RosterImportPreviewRow }) {
   );
 }
 
+/**
+ * 이름이 같은 기존 계정과 엑셀 학생을 나란히 놓고 같은 학생인지 고른다.
+ * 현재(엑셀)와 이전(기존 계정)의 학교·학년·번호·지난 수업을 비교하고, 다르면 빨갛게 표시한다.
+ */
+function RosterSameNameCard({
+  row,
+  disabled,
+  onChoose,
+}: {
+  row: RosterImportPreviewRow;
+  disabled: boolean;
+  onChoose: (value: string) => void;
+}) {
+  const choice = row.link ?? "";
+  const flat = (v: string) => v.replace(/\s/g, "");
+  const digitsOf = (v: string) => v.replace(/\D/g, "");
+  const line = (label: string, value: React.ReactNode, diff = false) => (
+    <div style={{ display: "flex", gap: 8, fontSize: 13, lineHeight: 1.65 }}>
+      <span style={{ color: T.muted, width: 72, flexShrink: 0 }}>{label}</span>
+      <span
+        style={{
+          color: diff ? T.bad : T.ink,
+          fontWeight: diff ? 750 : 500,
+          minWidth: 0,
+          overflowWrap: "anywhere",
+        }}
+      >
+        {value}
+      </span>
+    </div>
+  );
+  const panel = (selected: boolean): React.CSSProperties => ({
+    flex: "1 1 260px",
+    minWidth: 0,
+    borderRadius: 10,
+    padding: "10px 12px",
+    border: `1.5px solid ${selected ? T.primary : T.line}`,
+    background: selected ? T.primarySoft : "#fff",
+  });
+  const heading = (text: string) => (
+    <div style={{ fontSize: 12, fontWeight: 800, color: T.sub, marginBottom: 4 }}>{text}</div>
+  );
+  return (
+    <div
+      style={{
+        borderRadius: 12,
+        padding: "10px 12px",
+        background: "#F8FAFD",
+        border: `1px solid ${choice ? T.line : T.warn}`,
+      }}
+    >
+      <div
+        style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 8 }}
+      >
+        <b style={{ fontSize: 15, color: T.ink }}>{row.name}</b>
+        {!choice ? (
+          <Pill tone="warn">아직 안 고름</Pill>
+        ) : choice === "new" ? (
+          <Pill tone="primary">다른 학생 · 새 계정</Pill>
+        ) : (
+          <Pill tone="ok">같은 학생 · 기존 계정 사용</Pill>
+        )}
+        <span style={{ color: T.muted, fontSize: 12 }}>엑셀 {row.sources.join(", ")}</span>
+      </div>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "stretch" }}>
+        <div style={panel(choice === "new")}>
+          {heading("현재 · 엑셀")}
+          {line("학교·학년", [row.school || "학교 없음", row.grade].filter(Boolean).join(" · "))}
+          {line("학부모 번호", row.phone)}
+          {line("들어갈 반", row.after.join(", ") || "—")}
+          {row.allowNew && (
+            <div style={{ marginTop: 8 }}>
+              <Btn
+                size="sm"
+                variant={choice === "new" ? "primary" : "outline"}
+                disabled={disabled}
+                onClick={() => onChoose("new")}
+              >
+                {choice === "new" ? "✓ 다른 학생 (새 계정)" : "다른 학생이에요 → 새 계정"}
+              </Btn>
+            </div>
+          )}
+        </div>
+        {(row.options ?? []).map((option) => {
+          const selected = choice === option.studentId;
+          const schoolDiff = flat(option.school) !== flat(row.school);
+          const grade = option.last?.grade ?? "";
+          const gradeDiff = !!grade && !!row.grade && grade !== row.grade;
+          const diffs = [schoolDiff && "학교 다름", gradeDiff && "학년 다름"].filter(Boolean);
+          return (
+            <div key={option.studentId} style={panel(selected)}>
+              {heading(`이전 · 기존 계정 ${option.username}`)}
+              {line(
+                "학교·학년",
+                <>
+                  <span style={{ color: schoolDiff ? T.bad : undefined, fontWeight: schoolDiff ? 750 : 500 }}>
+                    {option.school || "학교 없음"}
+                  </span>
+                  {grade && (
+                    <span style={{ color: gradeDiff ? T.bad : undefined, fontWeight: gradeDiff ? 750 : 500 }}>
+                      {" "}
+                      · {grade}
+                    </span>
+                  )}
+                  {!!diffs.length && (
+                    <span style={{ marginLeft: 6 }}>
+                      <Pill tone="bad">{diffs.join(" · ")}</Pill>
+                    </span>
+                  )}
+                </>
+              )}
+              {line("학부모 번호", option.phone || "없음", digitsOf(option.phone) !== digitsOf(row.phone))}
+              {line(
+                "지난 수업",
+                option.last
+                  ? `${option.last.term} · ${option.last.subjects.join(", ") || "반 없음"}${
+                      option.last.left ? " (퇴원)" : ""
+                    }`
+                  : "기록 없음"
+              )}
+              <div style={{ marginTop: 8 }}>
+                <Btn
+                  size="sm"
+                  variant={selected ? "primary" : "outline"}
+                  disabled={disabled}
+                  onClick={() => onChoose(option.studentId)}
+                >
+                  {selected ? "✓ 같은 학생" : "같은 학생이에요"}
+                </Btn>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      {choice && choice !== "new" && (
+        <div style={{ color: T.sub, fontSize: 12.5, marginTop: 8 }}>
+          기존 계정의 아이디·비밀번호·지난 기록을 그대로 이어 쓰고, 학부모 번호만 엑셀 번호로 바뀝니다.
+        </div>
+      )}
+    </div>
+  );
+}
+
 const rosterNames = (rows: RosterImportPreviewRow[], max = 15) => {
   const names = rows.map((row) => row.name);
   return names.length > max
@@ -2678,6 +2827,7 @@ function RosterExcelImport({
     withdrawn: number;
     dropped: number;
     kept: number;
+    phoneChanged: number;
     skipped: number;
     notImported: number;
   }>(null);
@@ -2868,6 +3018,13 @@ function RosterExcelImport({
     if (summary.keep) {
       lines.push(`· 엑셀에 없지만 그대로 둠 ${summary.keep}명 — ${rosterNames(rowsOf("keep"))}`);
     }
+    if (summary.phoneChanged) {
+      lines.push(
+        `· 학부모 번호를 엑셀 번호로 바꿈 ${summary.phoneChanged}명 — ${rosterNames(
+          preview.rows.filter((row) => row.phoneFrom !== undefined)
+        )} (아이디·비밀번호는 그대로)`
+      );
+    }
     if (preview.untouched.length) {
       lines.push(`· 엑셀에 없는 반은 그대로: ${preview.untouched.map((u) => u.subject).join(", ")}`);
     }
@@ -2917,6 +3074,10 @@ function RosterExcelImport({
   const leaving = (preview?.rows ?? []).filter(
     (row) => row.kind === "withdraw" || row.kind === "drop"
   );
+  // 이름이 같은 기존 계정과 비교해 고르는 학생 (고른 뒤에도 바꿀 수 있게 계속 보여 준다)
+  const sameNameRows = (preview?.rows ?? [])
+    .filter((row) => row.fromExcel && !!row.options?.length)
+    .sort((a, b) => a.name.localeCompare(b.name, "ko"));
   const subjectOptions = (
     <>
       {openList.map((sub) => (
@@ -3178,6 +3339,7 @@ function RosterExcelImport({
                     (summary.keep ? ` · 그대로 둠 ${summary.keep}` : "")
                 )}
                 {!!summary.choose && viewPill("choose", "warn", `확인 필요 ${summary.choose}명`)}
+                {!!summary.phoneChanged && <Pill tone="warn">번호 변경 {summary.phoneChanged}명</Pill>}
                 {!!allErrors.length && <Pill tone="warn">오류 {allErrors.length}건</Pill>}
                 {!!notImported && <Pill tone="muted">가져오지 않음 {notImported}명</Pill>}
                 {previewing && <Pill tone="muted">다시 대조하는 중…</Pill>}
@@ -3239,6 +3401,20 @@ function RosterExcelImport({
                     (엑셀에 나온 반의 학생만 · 퇴원해도 지난 기록은 남습니다)
                   </span>
                 </label>
+                {!!summary.phoneChanged && (
+                  <div style={{ color: T.warn, fontWeight: 700 }}>
+                    학부모 번호를 엑셀 번호로 바꿉니다:{" "}
+                    {preview.rows
+                      .filter((row) => row.phoneFrom !== undefined)
+                      .map((row) => `${row.name}(${row.phoneFrom || "없음"} → ${row.phone})`)
+                      .join(", ")}
+                    <span style={{ fontWeight: 500 }}>
+                      {" "}
+                      — 아이디·비밀번호와 지난 기록은 그대로입니다. 반영 후 학부모 계정 안내
+                      문자를 새 번호로 다시 보내 주세요.
+                    </span>
+                  </div>
+                )}
                 {!!preview.untouched.length && (
                   <div style={{ color: T.sub }}>
                     엑셀에 없는 반은 손대지 않습니다:{" "}
@@ -3249,11 +3425,36 @@ function RosterExcelImport({
                 )}
                 {!!summary.choose && (
                   <div style={{ color: T.warn, fontWeight: 700 }}>
-                    같은 이름의 기존 계정이 있는 학생 {summary.choose}명은 같은 학생인지 표에서
-                    골라 주세요. 고르기 전에는 반영할 수 없습니다.
+                    같은 이름의 기존 계정이 있는 학생 {summary.choose}명은 아래 &lsquo;이름이 같은
+                    기존 학생 확인&rsquo;에서 골라 주세요. 고르기 전에는 반영할 수 없습니다.
                   </div>
                 )}
               </div>
+
+              {!!sameNameRows.length && (
+                <div style={{ display: "grid", gap: 8, marginBottom: 12 }}>
+                  <div>
+                    <div style={{ fontWeight: 800, color: T.ink, fontSize: 14 }}>
+                      이름이 같은 기존 학생 확인{" "}
+                      <span style={{ color: summary.choose ? T.warn : T.ok }}>
+                        ({sameNameRows.length - summary.choose}/{sameNameRows.length}명 고름)
+                      </span>
+                    </div>
+                    <div style={{ color: T.sub, fontSize: 12.5, marginTop: 2 }}>
+                      학부모 번호가 달라 같은 학생인지 알 수 없는 학생입니다. 현재(엑셀)와 이전(기존
+                      계정)의 학교·학년·지난 수업을 비교해 골라 주세요.
+                    </div>
+                  </div>
+                  {sameNameRows.map((row) => (
+                    <RosterSameNameCard
+                      key={row.key}
+                      row={row}
+                      disabled={busy || previewing}
+                      onChoose={(value) => setLinks((prev) => ({ ...prev, [row.key]: value }))}
+                    />
+                  ))}
+                </div>
+              )}
 
               <div
                 style={{
@@ -3310,52 +3511,18 @@ function RosterExcelImport({
                             {row.username || "—"}
                           </td>
                           <td style={{ padding: "9px 10px", color: T.sub, maxWidth: 300 }}>
-                            {row.kind === "choose" && (
-                              <select
+                            {row.notes.join(" · ") || "—"}
+                            {!!row.options?.length && (
+                              <div
                                 style={{
-                                  ...inputBase,
-                                  padding: "6px 8px",
-                                  fontSize: 12.5,
-                                  marginBottom: 4,
-                                  borderColor: links[row.key] ? T.line : T.warn,
-                                  background: links[row.key] ? "#fff" : T.warnSoft,
+                                  color: row.kind === "choose" ? T.warn : T.sub,
+                                  fontWeight: 700,
+                                  marginTop: 2,
                                 }}
-                                value={links[row.key] ?? ""}
-                                disabled={busy}
-                                onChange={(e) =>
-                                  setLinks((prev) => ({ ...prev, [row.key]: e.target.value }))
-                                }
                               >
-                                <option value="">같은 학생인지 고르기…</option>
-                                {(row.options ?? []).map((option) => (
-                                  <option key={option.studentId} value={option.studentId}>
-                                    같은 학생: {option.username} · {option.school || "학교 없음"} ·{" "}
-                                    {option.phone || "번호 없음"}
-                                    {option.lastEnrollment ? ` · ${option.lastEnrollment}` : ""}
-                                  </option>
-                                ))}
-                                {row.allowNew && (
-                                  <option value="new">다른 학생 → 새 계정 만들기</option>
-                                )}
-                              </select>
-                            )}
-                            {row.notes.join(" · ") || (row.kind === "choose" ? "" : "—")}
-                            {row.kind !== "choose" && !!links[row.key] && (
-                              <div style={{ marginTop: 4 }}>
-                                <Btn
-                                  size="sm"
-                                  variant="ghost"
-                                  disabled={busy}
-                                  onClick={() =>
-                                    setLinks((prev) => {
-                                      const next = { ...prev };
-                                      delete next[row.key];
-                                      return next;
-                                    })
-                                  }
-                                >
-                                  {links[row.key] === "new" ? "새 계정으로 고름" : "같은 학생으로 고름"} · 다시 고르기
-                                </Btn>
+                                {row.kind === "choose"
+                                  ? "↑ 위 '이름이 같은 기존 학생 확인'에서 골라 주세요"
+                                  : "↑ 위 '이름이 같은 기존 학생 확인'에서 바꿀 수 있습니다"}
                               </div>
                             )}
                           </td>
@@ -3403,7 +3570,8 @@ function RosterExcelImport({
                 }}
               >
                 <span style={{ fontSize: 12.5, color: T.sub }}>
-                  기존 계정의 이름·학교·번호·비밀번호는 바꾸지 않습니다. 반영 전에 한 번 더 확인합니다.
+                  기존 계정의 이름·학교·아이디·비밀번호는 바꾸지 않습니다(학부모 번호만 엑셀 번호로).
+                  반영 전에 한 번 더 확인합니다.
                 </span>
                 <Btn disabled={blocked} onClick={commit}>
                   <Save size={16} />{" "}
@@ -3428,6 +3596,12 @@ function RosterExcelImport({
             {done.returned ? ` · 재등록 ${done.returned}명` : ""}) · 퇴원 {done.withdrawn}명
             {!!done.dropped && <div>엑셀에 나온 반에서만 뺀 학생 {done.dropped}명</div>}
             {!!done.kept && <div>엑셀에 없지만 그대로 둔 학생 {done.kept}명</div>}
+            {!!done.phoneChanged && (
+              <div style={{ color: T.warn, fontWeight: 700 }}>
+                학부모 번호를 바꾼 {done.phoneChanged}명은 학부모 계정 안내 탭에서 &lsquo;미전송&rsquo;으로
+                보입니다. 새 번호로 안내 문자를 다시 보내 주세요.
+              </div>
+            )}
             {!!done.notImported && <div>가져오지 않음으로 고른 {done.notImported}명은 제외했습니다.</div>}
             {!!done.skipped && <div>오류 {done.skipped}건은 반영하지 않았습니다.</div>}
           </div>
